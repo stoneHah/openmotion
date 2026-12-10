@@ -59,8 +59,8 @@ it('ships a WebP first frame for every clip and prioritizes the leading card', (
   expect(host.querySelector('video')).toBeNull();
   const previews = [...host.querySelectorAll<HTMLImageElement>('[data-promo-slot] img')];
   const posters = new Set(previews.map(image => image.getAttribute('src')!));
-  expect(previews).toHaveLength(20);
-  expect(posters.size).toBe(14);
+  expect(previews).toHaveLength(19);
+  expect(posters.size).toBe(13);
   for (const poster of posters) {
     const file = readFileSync(resolve(import.meta.dirname, `../../public${poster}`));
     expect(file.toString('ascii', 8, 12)).toBe('WEBP');

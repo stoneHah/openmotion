@@ -278,7 +278,7 @@ export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | nul
 export function restoreHomeDraftIfMissing(draft: AuthPendingDraft | null): void {
   if (!draft?.homeDraftSnapshot || typeof window === 'undefined') return;
   try {
-    if (!window.localStorage.getItem(HOME_DRAFT_STORAGE_KEY)) {
+    if (window.localStorage.getItem(HOME_DRAFT_STORAGE_KEY) === null) {
       window.localStorage.setItem(HOME_DRAFT_STORAGE_KEY, draft.homeDraftSnapshot);
     }
   } catch {

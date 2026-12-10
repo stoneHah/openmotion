@@ -382,11 +382,29 @@ describe('Guest creation entry points (OPEND-5648)', () => {
     expect(readAuthPendingDraft()).toBeNull();
   });
 
-  it('renders a guest project-list state instead of endless skeletons when workspace reads return 401', async () => {
-    window.history.replaceState(null, '', '/?project=proj-1');
+  it('lets guests cancel a protected-route login without immediately redirecting again', async () => {
+    window.history.replaceState(null, '', '/settings/account?auth_cancelled=1#tokens');
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'Authentication required', code: 'UNAUTHORIZED', errorCode: 'auth_required' }, { status: 401 }));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="en"><WorkspaceFrame waitForSaves={async () => {}}><div>Editor</div></WorkspaceFrame></I18nProvider>);
+      await new Promise(resolve => setTimeout(resolve, 40));
+    });
+    expect(assign).not.toHaveBeenCalled();
+    expect(host.querySelector('.om-settings-center')).toBeNull();
+    const retry = [...host.querySelectorAll<HTMLButtonElement>('.motion-route-skeleton button')].find(button => button.textContent === 'Sign in')!;
+    expect(retry).toBeDefined();
+    await act(async () => retry.click());
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(new URL(assign.mock.calls[0]![0], location.origin).searchParams.get('returnTo')).toBe('/settings/account#tokens');
+  });
+
+  it.each(['/editor/proj-1?session=s1#project/proj-1', '/settings/account?entry=bookmark#tokens', '/settings/general', '/assets'])('redirects a confirmed guest from %s to login with the full target', async target => {
+    window.history.replaceState(null, '', target);
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/motion-api/project/status') || url.endsWith('/motion-api/projects')) {
+      if (url.includes('/motion-api/project/status') || url.endsWith('/motion-api/projects') || url.includes('/account/summary')) {
         return new Response(
           JSON.stringify({ error: 'Authentication required', code: 'UNAUTHORIZED', errorCode: 'auth_required', sessionExpired: false }),
           { status: 401, headers: { 'Content-Type': 'application/json' } },
@@ -408,9 +426,10 @@ describe('Guest creation entry points (OPEND-5648)', () => {
       await new Promise(resolve => setTimeout(resolve, 40));
     });
 
-    expect(host.querySelector('[data-testid="project-list-skeleton"]')).toBeNull();
-    const guestState = host.querySelector('[data-testid="project-list-guest"]');
-    expect(guestState).not.toBeNull();
-    expect(guestState?.textContent).toContain('使用 OpenDesign 登录以查看你的项目');
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(new URL(assign.mock.calls[0]![0], location.origin).searchParams.get('returnTo')).toBe(target);
+    expect(host.querySelector('.om-settings-center')).toBeNull();
+    expect(host.querySelector('.motion-workspace-content')?.hasAttribute('hidden')).toBe(true);
+    expect(host.querySelector('.om-epm-dialog')).toBeNull();
   });
 });

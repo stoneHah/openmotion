@@ -11,7 +11,8 @@ import {
 import { resolveLegacyQueryRedirect } from './LegacyQueryRedirect';
 import { KeepAliveSlot, useKeepAliveVisited } from './KeepAliveOutlet';
 import { useWorkspaceBlocker } from './useWorkspaceBlocker';
-import type { WorkspaceRouteId } from './routeRegistry';
+import { requiresWorkspaceAuthentication, type WorkspaceRouteId } from './routeRegistry';
+import { readWorkspacePage } from '../motion/workspacePageRouting';
 import {
   navigateWorkspaceHistory,
   readLocationWorkspaceSource,
@@ -42,6 +43,24 @@ afterEach(() => {
 });
 
 describe('createAppRouter semantic route handles', () => {
+  it.each([
+    ['/motion', false],
+    ['/templates', false],
+    ['/settings/help', false],
+    ['/settings/about', false],
+    ['/mcp-setup/claude', false],
+    ['/settings/account', true],
+    ['/settings/general', true],
+    ['/settings/appearance', true],
+    ['/settings/mcp', true],
+    ['/assets/asset-1?version=v1', true],
+    ['/editor/project-1?session=s1#project/project-1?t=12', true],
+  ])('keeps the guest access boundary for %s', (href, required) => {
+    const url = new URL(href, location.origin);
+    const page = readWorkspacePage(url.search, url.hash, url.pathname);
+    expect(requiresWorkspaceAuthentication(page, { templatesPage: page.templates, standaloneMcp: page.settings === 'mcp' && !page.mcpInSettings })).toBe(required);
+  });
+
   const cases: readonly [string, WorkspaceRouteId, boolean, boolean][] = [
     ['/explore', 'explore', true, true],
     ['/explore/product-films', 'explore', true, true],

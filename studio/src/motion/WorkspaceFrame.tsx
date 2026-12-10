@@ -64,12 +64,11 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { clickMethod, searchStarted, trackStudioClick } from './editorTracking';
 import { reportCreativePageView } from './exploreTracking';
 import type { ScenarioId } from '../../../shared/scenarios';
-import { isWorkspacePageOpen, resolveNavTrackingPage, resolveRouteArrival } from '../router/routeRegistry';
+import { isWorkspacePageOpen, requiresWorkspaceAuthentication, resolveNavTrackingPage, resolveRouteArrival } from '../router/routeRegistry';
 import { RouteViewport } from '../router/RouteViewport';
 import { OverlayLayer } from '../router/OverlayLayer';
 import { EntitlementModalHost } from './EntitlementModalHost';
 import { Magi2LaunchModal } from './Magi2LaunchModal';
-import { hasEntitlementModalListeners, openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import { StudioRouterProvider } from '../router/createAppRouter';
 import { useWorkspaceBlocker } from '../router/useWorkspaceBlocker';
 import { isNotFoundSpaPath } from '../../../shared/spa-routes';
@@ -441,8 +440,30 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   }, [editorActive, openSettings, toggleSidebar]);
-  const cloudWeb = useCloudWebMode();
   const guestMode = Boolean(workspace.authRequired);
+  const guestRouteRequiresSignIn = guestMode && requiresWorkspaceAuthentication(page, { templatesPage, standaloneMcp });
+  const [autoSignIn, setAutoSignIn] = useState(() => new URLSearchParams(location.search).get('auth_cancelled') !== '1');
+  const signInRedirect = useRef<string | null>(null);
+  useEffect(() => {
+    if (!guestRouteRequiresSignIn) {
+      signInRedirect.current = null;
+      return;
+    }
+    if (!autoSignIn) return;
+    const returnTo = currentReturnToPath();
+    // A public destination can commit before the deferred settings/editor view leaves the screen.
+    const targetPage = readWorkspacePage(location.search, location.hash, location.pathname);
+    if (!requiresWorkspaceAuthentication(targetPage, {
+      templatesPage: targetPage.templates && !hostChrome,
+      standaloneMcp: targetPage.settings === 'mcp' && !targetPage.mcpInSettings,
+    })) return;
+    if (signInRedirect.current === returnTo) return;
+    signInRedirect.current = returnTo;
+    if (!readAuthPendingDraft()) saveAuthPendingDraft({ action: 'generic', returnTo });
+    const loginUrl = buildLoginUrl(returnTo, { hookId: 'header_signin' });
+    if (isDesktopApp()) void startDesktopBrowserLogin({ loginUrl, returnTo });
+    else window.location.assign(loginUrl);
+  }, [guestRouteRequiresSignIn, autoSignIn, routerLocation, hostChrome]);
   useEffect(() => {
     if (!guestMode || typeof window === 'undefined') return;
     if (!window.location.hash.startsWith('#project/')) return;
@@ -471,21 +492,13 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       autoResume: true,
     });
     const fallbackHook = intent.action === 'use_template' || intent.action === 'open_template_project' ? 'template_use' : 'header_signin';
-    if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-      openEntitlementModal({
-        mode: 'guest',
-        hookId: fallbackHook,
-        returnTo,
-      });
-      return;
-    }
     const loginUrl = buildLoginUrl(returnTo, { hookId: fallbackHook });
     if (isDesktopApp()) {
       void startDesktopBrowserLogin({ loginUrl, returnTo });
     } else {
       window.location.assign(loginUrl);
     }
-  }, [cloudWeb]);
+  }, []);
   const resumePendingDraft = useCallback(async (draft: AuthPendingDraft): Promise<boolean> => {
     if (draft.action === 'open_template_project') {
       return draft.projectId ? workspace.open('projects', draft.projectId) : false;
@@ -815,7 +828,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     <StudioConnectionToast reconnecting={reconnecting} />
     <DesktopUpdatePrompt />
     {archives.manager}
-    <Dialog.Root open={sidebarOpen && narrow && editorActive && !mobileEditorGate} onOpenChange={setSidebarOpen}>
+    <Dialog.Root open={sidebarOpen && narrow && editorActive && !mobileEditorGate && !guestRouteRequiresSignIn} onOpenChange={setSidebarOpen}>
     <div ref={applicationRef} className="om-application" data-embedded={presentation.embedded} data-host-chrome={hostChrome} data-has-bf-banner={bfBannerVisible || undefined} data-navigation-collapsed={navigationCollapsed}>
       {bfBannerVisible && <BlackFridayTopBanner trackingPage={navTrackingPage} onClose={closeBfBanner} onExpire={expireBfBanner} />}
       <ApplicationHeader atExploreHome={videoStudioOnly ? Boolean(page.motion && !templatesPage && !settings && !assetsOpen) : (page.explore && !page.community && !page.medium && !connectionsOpen)}
@@ -856,15 +869,15 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
           <WorkspaceSidebar archives={archives} currentId={projectId} close={() => setSidebarOpen(false)} query={projectQuery} setQuery={setProjectQuery} openSettings={openSettings} openTemplates={openMotionTemplates} />
         </Dialog.Popup>
       </Dialog.Portal>
-      {!narrow && editorRoute && <div id="om-project-navigation" className="om-project-navigation om-collapsible" data-collapsed={!sidebarOpen || navigationCollapsed} aria-hidden={!sidebarOpen || navigationCollapsed} inert={!sidebarOpen || navigationCollapsed}>
+      {!guestRouteRequiresSignIn && !narrow && editorRoute && <div id="om-project-navigation" className="om-project-navigation om-collapsible" data-collapsed={!sidebarOpen || navigationCollapsed} aria-hidden={!sidebarOpen || navigationCollapsed} inert={!sidebarOpen || navigationCollapsed}>
         <WorkspaceSidebar archives={archives} currentId={projectId} close={() => setSidebarOpen(false)} query={projectQuery} setQuery={setProjectQuery} openSettings={openSettings} openTemplates={openMotionTemplates} />
       </div>}
-      <div className="motion-workspace-content" hidden={!desktopEditorVisible} aria-hidden={!desktopEditorVisible} inert={!desktopEditorVisible}>
+      <div className="motion-workspace-content" hidden={!desktopEditorVisible || guestRouteRequiresSignIn} aria-hidden={!desktopEditorVisible || guestRouteRequiresSignIn} inert={!desktopEditorVisible || guestRouteRequiresSignIn}>
         {visibleNotice && <ErrorNotice key={noticeKey} message={notice}
           onDismiss={() => { setDismissedNotice(noticeKey); if (workspaceNotice) workspace.clearError(); }} />}
         {children}
       </div>
-      {mobileEditorGate && (
+      {mobileEditorGate && !guestRouteRequiresSignIn && (
         <div className="om-explore-host">
           <MobileEditorDesktopGuide
             href={location.href}
@@ -873,7 +886,12 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
           />
         </div>
       )}
-      <RouteViewport
+      {guestRouteRequiresSignIn ? <div className="motion-route-skeleton" role="status">
+        {autoSignIn ? t('Connecting…') : <>
+          <Button type="button" variant="secondary" onClick={() => setAutoSignIn(true)}>{t('Sign in')}</Button>
+          <Button type="button" variant="ghost" onClick={openHome}>{t('Go back')}</Button>
+        </>}
+      </div> : <RouteViewport
         page={page}
         projectId={projectId}
         source={source}
@@ -915,7 +933,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         openMotionProject={id => workspace.open('projects', id)}
         returnToExplore={returnToExplore}
         selectAssetRoute={selectAssetRoute}
-      />
+      />}
       <OverlayLayer {...overlaySharedProps} placement="in-workspace" />
       </div>
     </div>

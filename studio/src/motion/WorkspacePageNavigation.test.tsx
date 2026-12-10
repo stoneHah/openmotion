@@ -102,6 +102,7 @@ beforeEach(() => {
     });
     if (url.pathname.endsWith('/models/status')) return Response.json({ providers: [{ ...provider, id: 'opendesign', available: true, configured: true, enabled: true }], routes: {}, agents: [], capabilities: [] });
     if (url.pathname.endsWith('/integration')) return Response.json(info);
+    if (url.pathname.endsWith('/account/summary')) return Response.json({ state: 'signed-in', authMode: 'oidc', user: { id: 'u1', name: 'Owner' } });
     if (url.pathname.endsWith('/brand-kits')) return Response.json({ kits: [] });
     if (url.pathname.endsWith('/brand-kits/catalog')) return Response.json({ schemaVersion: 1, entries: [] });
     if (url.pathname.endsWith('/design/catalog/templates')) {

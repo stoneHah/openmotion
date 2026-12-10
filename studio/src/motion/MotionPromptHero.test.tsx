@@ -11,6 +11,7 @@ import { useDockLayoutStore } from '../components/dock/dockLayoutStore';
 import { I18nProvider } from '../i18n/I18n';
 import * as studioApiFetchModule from '../utils/studioApiFetch';
 import { MotionPromptHero } from './MotionPromptHero';
+import { HOME_DRAFT_STORAGE_KEY, restoreHomeDraftIfMissing, saveAuthPendingDraft } from './authRecoveryStore';
 import { WorkspaceChromeContext, type WorkspaceChrome } from './WorkspaceChromeContext';
 
 function makeChrome(overrides: {
@@ -76,6 +77,7 @@ describe('MotionPromptHero', () => {
     host = document.createElement('div');
     document.body.appendChild(host);
     sessionStorage.clear();
+    localStorage.removeItem(HOME_DRAFT_STORAGE_KEY);
     setVideoStudioOnlyOverride(null);
     useAgentPanelStore.setState({
       status: {
@@ -127,6 +129,7 @@ describe('MotionPromptHero', () => {
     root = null;
     host.remove();
     sessionStorage.clear();
+    localStorage.removeItem(HOME_DRAFT_STORAGE_KEY);
     setVideoStudioOnlyOverride(null);
     vi.restoreAllMocks();
   });
@@ -329,6 +332,34 @@ describe('MotionPromptHero', () => {
       editor.dispatchEvent(safariImeEvent);
     });
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('restores typed text across a login reload without submitting a project', async () => {
+    const create = vi.fn();
+    const startGuestSignIn = vi.fn();
+    const render = () => <I18nProvider initialLocale="en"><WorkspaceChromeContext.Provider value={makeChrome({ guestMode: true, create, startGuestSignIn })}><MotionPromptHero editorDisabled={false} onOpenEditor={vi.fn()} /></WorkspaceChromeContext.Provider></I18nProvider>;
+    await act(async () => { root = createRoot(host); root.render(render()); });
+    const editor = host.querySelector<HTMLElement>('[contenteditable="true"]')!;
+    await act(async () => {
+      editor.textContent = 'A quiet product reveal, with no automatic generation.';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(localStorage.getItem(HOME_DRAFT_STORAGE_KEY)).toBe(editor.textContent);
+    const loginDraft = saveAuthPendingDraft({ action: 'generic' });
+    await act(async () => root?.unmount());
+    await act(async () => { root = createRoot(host); root.render(render()); });
+    expect(host.querySelector('[contenteditable="true"]')?.textContent).toBe('A quiet product reveal, with no automatic generation.');
+    await act(async () => {
+      const restoredEditor = host.querySelector<HTMLElement>('[contenteditable="true"]')!;
+      restoredEditor.textContent = '';
+      restoredEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => root?.unmount());
+    restoreHomeDraftIfMissing(loginDraft);
+    await act(async () => { root = createRoot(host); root.render(render()); });
+    expect(host.querySelector('[contenteditable="true"]')?.textContent).toBe('');
+    expect(create).not.toHaveBeenCalled();
+    expect(startGuestSignIn).not.toHaveBeenCalled();
   });
 
   it('routes guest prompt submission to startGuestSignIn with instruction', async () => {
