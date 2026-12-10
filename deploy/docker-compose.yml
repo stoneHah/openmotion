@@ -137,6 +137,7 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-openmotion_local_dev}
       S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
       CATALOG_SYNC_FETCH_REMOTE: ${CATALOG_SYNC_FETCH_REMOTE:-true}
+      CATALOG_SYNC_MIRROR_MEDIA: ${CATALOG_SYNC_MIRROR_MEDIA:-true}
     read_only: true
     tmpfs:
       - /tmp:size=64m

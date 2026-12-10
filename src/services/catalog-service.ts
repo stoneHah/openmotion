@@ -579,7 +579,25 @@ export class CatalogService implements CatalogPort {
     const builtinRows = rows.filter((row) => row.kind === 'builtin').sort((a, b) => a.sortOrder - b.sortOrder);
     const ordered = [...prismRows, ...builtinRows];
     const items = ordered.map((row) => projectRowToGalleryTemplate(row, locale));
-    return { items, catalogVersion: ordered[0]?.catalogVersion ?? 'empty', catalogReady: true };
+    const distinctVersions = new Set(ordered.map((row) => row.catalogVersion));
+    const catalogVersion =
+      ordered.length === 0
+        ? 'empty'
+        : distinctVersions.size === 1
+          ? ordered[0]!.catalogVersion
+          : `catalog:${createHash('sha256')
+              .update(
+                ordered
+                  .map((row) => {
+                    const updatedAtMs = row.updatedAt instanceof Date ? row.updatedAt.getTime() : 0;
+                    return `${row.id}:${row.catalogVersion}:${row.hasHtmlProject ? 1 : 0}:${updatedAtMs}`;
+                  })
+                  .join('\n'),
+                'utf8',
+              )
+              .digest('hex')
+              .slice(0, 24)}`;
+    return { items, catalogVersion, catalogReady: true };
   }
 
   async listAllTemplates() {

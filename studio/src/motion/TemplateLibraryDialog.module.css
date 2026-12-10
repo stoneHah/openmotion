@@ -308,16 +308,17 @@
 
 .reviewGrid .detailInfo { display: flex; flex-direction: column; overflow: hidden; }
 .reviewGrid .detailNav { flex: none; position: relative; }
-.reviewGrid .detailBody { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.reviewFooter { position: relative; flex: none; padding: var(--motion-space-12) var(--detail-gutter); border-top: 1px solid var(--motion-border-subtle); background: var(--color-template-surface); }
+.reviewGrid .detailBody { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 0; }
+.reviewGrid .detailBody > :last-child { margin-bottom: 0; }
+.reviewFooter { position: relative; flex: none; padding: var(--motion-space-20) var(--detail-gutter) var(--motion-space-24); border-top: 0; background: var(--color-template-surface); }
 .reviewFooter .handoffActions { margin-bottom: 0; }
 .reviewFooter .handoffRecovery { margin-block: var(--motion-space-8) 0; }
 .reviewResources { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--motion-space-8) var(--motion-space-16); margin-bottom: var(--motion-space-20); }
 @media (max-width: 699px) {
   .reviewGrid .detailInfo { display: block; overflow: visible; }
-  .reviewGrid .detailBody { overflow: visible; }
+  .reviewGrid .detailBody { overflow: visible; padding-bottom: var(--motion-space-20); }
   .reviewGrid .detailNav { position: absolute; }
-  .reviewFooter { position: sticky; bottom: 0; z-index: 2; }
+  .reviewFooter { position: sticky; bottom: 0; z-index: 2; padding: var(--motion-space-12) var(--detail-gutter); border-top: 1px solid var(--motion-border-subtle); }
 }
 
 /* Review modules follow the user-confirmed groups; no changes to shared cards. */

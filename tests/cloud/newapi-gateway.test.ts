@@ -828,4 +828,95 @@ describe('NewApiProvisioner & multi-tenant NewApiModelGateway', () => {
     const link = await gateway.listLinkModels(ctx);
     assert.deepEqual(link.map((m) => m.id), ['gpt-4o']);
   });
+
+  it('classifies Mureka and Doubao song models as music and guards Doubao duration clamp + Mureka n=1 default', async () => {
+    assert.equal(classifyNewApiModel('mureka-v9')?.mode, 'text-to-audio');
+    assert.equal(classifyNewApiModel('mureka-9.5/instrumental')?.mode, 'text-to-audio');
+    assert.equal(classifyNewApiModel('doubao-seed-song')?.mode, 'text-to-audio');
+
+    const captured: Record<string, Record<string, unknown>> = {};
+    const gateway = new NewApiModelGateway({
+      baseUrl: 'http://127.0.0.1:3000',
+      apiKey: 'sk-test',
+      fetcher: async (url, init) => {
+        if (url === 'http://127.0.0.1:3000/v1/audio/generations' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+          captured[String(body.model)] = body;
+          return new Response(JSON.stringify({ task_id: `task_${String(body.model)}` }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ error: { message: `unexpected ${url}` } }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+
+    const ctx = { workspaceId: randomUUID() };
+    await gateway.submitTask(ctx, {
+      jobId: 'job-short-doubao',
+      modality: 'audio',
+      mode: 'text-to-audio',
+      modelId: 'doubao-seed-music',
+      prompt: 'Minimal tech electronic instrumental',
+      parameters: { duration_seconds: 15 },
+      inputs: [],
+    });
+    assert.equal(captured['doubao-seed-music']?.duration, 30);
+
+    await gateway.submitTask(ctx, {
+      jobId: 'job-mureka',
+      modality: 'audio',
+      mode: 'text-to-audio',
+      modelId: 'mureka-v9',
+      prompt: 'Cinematic hybrid electronic instrumental',
+      parameters: { instrumental: true },
+      inputs: [],
+    });
+    assert.equal(captured['mureka-v9']?.n, 1);
+    assert.equal(captured['mureka-v9']?.instrumental, true);
+  });
+
+  it('unwraps nested upstream 402 trial/balance exhaustion errors into non-retryable insufficient_balance', async () => {
+    const gateway = new NewApiModelGateway({
+      baseUrl: 'http://127.0.0.1:3000',
+      apiKey: 'sk-test',
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'fail_to_fetch_task',
+              message:
+                '{"type":"error","error":{"type":"insufficient_balance_error","message":"图片生成免费试用次数已用完，请联系商务顾问开通免费生图权限","http_code":"402","code":"image_trial_exhausted"},"request_id":"req-inner"} (request id: req-outer)',
+            },
+          }),
+          { status: 500, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+
+    await assert.rejects(
+      () =>
+        gateway.submitTask(
+          { workspaceId: randomUUID() },
+          {
+            jobId: 'job-trial-exhausted',
+            modality: 'image',
+            mode: 'text-to-image',
+            modelId: 'metaso-minimax-h3-image',
+            prompt: 'Kitchen scene',
+            parameters: { size: '1440x2560' },
+            inputs: [],
+          },
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof GatewayError);
+        assert.equal(err.code, 'insufficient_balance');
+        assert.equal(err.retryable, false);
+        assert.equal(err.message, '图片生成免费试用次数已用完，请联系商务顾问开通免费生图权限');
+        return true;
+      },
+    );
+  });
 });

@@ -103,7 +103,44 @@ function normalizeNewApiBaseUrl(raw: string): string {
   return trimmed.endsWith('/v1') ? trimmed.slice(0, -3) : trimmed;
 }
 
-function parseErrorBody(rawText: string): { code?: string; message?: string } {
+const INSUFFICIENT_BALANCE_CODE_RE =
+  /insufficient_balance|insufficient_quota|quota_exceeded|trial_exhausted|balance_not_enough|payment_required/i;
+const INSUFFICIENT_BALANCE_MSG_RE =
+  /insufficient[_\s-]?balance|quota[_\s-]?exceeded|trial[_\s-]?exhausted|免费试用次数已用完|余额不足|额度已用完|欠费/i;
+const GENERIC_OUTER_ERROR_CODES = new Set(['fail_to_fetch_task', 'new_api_error', 'upstream_error']);
+
+function parseEmbeddedUpstreamError(rawMessage: string): {
+  code?: string;
+  type?: string;
+  message?: string;
+  httpCode?: number;
+} | null {
+  const trimmed = rawMessage.trim();
+  if (!trimmed.startsWith('{')) return null;
+  const jsonPart = trimmed.replace(/\s*\(request id:[^)]*\)\s*$/i, '').trim();
+  try {
+    const parsed = JSON.parse(jsonPart) as Record<string, unknown>;
+    const inner =
+      parsed.error && typeof parsed.error === 'object' && !Array.isArray(parsed.error)
+        ? (parsed.error as Record<string, unknown>)
+        : parsed;
+    const code = typeof inner.code === 'string' && inner.code.trim() ? inner.code.trim() : undefined;
+    const type = typeof inner.type === 'string' && inner.type.trim() ? inner.type.trim() : undefined;
+    const message = typeof inner.message === 'string' && inner.message.trim() ? inner.message.trim() : undefined;
+    const rawHttp = inner.http_code ?? inner.status ?? parsed.http_code ?? parsed.status;
+    const parsedHttp = typeof rawHttp === 'number' ? rawHttp : typeof rawHttp === 'string' ? Number(rawHttp) : NaN;
+    const httpCode = Number.isFinite(parsedHttp) && parsedHttp >= 100 && parsedHttp < 600 ? parsedHttp : undefined;
+    if (!code && !type && !message && !httpCode) return null;
+    return { code, type, message, httpCode };
+  } catch {
+    return null;
+  }
+}
+
+function parseErrorBody(
+  rawText: string,
+  httpStatus?: number,
+): { code?: string; message?: string; retryable?: boolean } {
   if (!rawText) return {};
   try {
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
@@ -116,12 +153,40 @@ function parseErrorBody(rawText: string): { code?: string; message?: string } {
       (typeof errObj?.type === 'string' && errObj.type) ||
       (typeof parsed.code === 'string' && parsed.code) ||
       undefined;
-    const code = rawCode && /^[a-zA-Z0-9_-]{1,100}$/.test(rawCode) ? rawCode : undefined;
-    const message =
+    const outerCode = rawCode && /^[a-zA-Z0-9_-]{1,100}$/.test(rawCode) ? rawCode : undefined;
+    const outerMessage =
       (typeof errObj?.message === 'string' && errObj.message.trim()) ||
       (typeof parsed.message === 'string' && parsed.message.trim()) ||
       undefined;
-    return { code, message };
+    const embedded = outerMessage ? parseEmbeddedUpstreamError(outerMessage) : null;
+    const innerCode =
+      embedded?.code && /^[a-zA-Z0-9_-]{1,100}$/.test(embedded.code)
+        ? embedded.code
+        : embedded?.type && /^[a-zA-Z0-9_-]{1,100}$/.test(embedded.type)
+          ? embedded.type
+          : undefined;
+    const message = embedded?.message ?? outerMessage;
+
+    const isBalanceError =
+      httpStatus === 402 ||
+      embedded?.httpCode === 402 ||
+      [outerCode, embedded?.code, embedded?.type].some((v) => Boolean(v && INSUFFICIENT_BALANCE_CODE_RE.test(v))) ||
+      Boolean(message && INSUFFICIENT_BALANCE_MSG_RE.test(message));
+    if (isBalanceError) {
+      return { code: 'insufficient_balance', message, retryable: false };
+    }
+
+    const code =
+      outerCode && !GENERIC_OUTER_ERROR_CODES.has(outerCode)
+        ? outerCode
+        : (innerCode ?? outerCode);
+    const retryable =
+      embedded?.httpCode === 429 || (embedded?.httpCode !== undefined && embedded.httpCode >= 500)
+        ? true
+        : embedded?.httpCode !== undefined && embedded.httpCode >= 400 && embedded.httpCode < 500
+          ? false
+          : undefined;
+    return { code, message, retryable };
   } catch {
     return {};
   }
@@ -191,7 +256,7 @@ export function parseNewApiCatalogOverrides(rawJson?: string): NewApiModelOverri
 }
 
 const AUDIO_TRANSCRIPTION_PATTERN = /(?:^|[-_/])(whisper|transcribe|asr|stt)(?:$|[-_/.0-9])/i;
-const AUDIO_MUSIC_PATTERN = /(?:^|[-_/])(suno|chirp|udio|music)(?:$|[-_/.0-9])/i;
+const AUDIO_MUSIC_PATTERN = /(?:^|[-_/])(suno|chirp|udio|music|mureka|seed-song)(?:$|[-_/.0-9])/i;
 const AUDIO_TTS_PATTERN = /(?:^|[-_/])(tts|speech|cosyvoice|kokoro|elevenlabs|fish-speech|minimax-speech)(?:$|[-_/.0-9])/i;
 const IMAGE_EXPLICIT_PATTERN =
   /(?:^|[-_/])(gpt-image|dall-e|flux|imagen|nano-banana|seedream|wanx|qwen-image|ideogram|recraft|midjourney|sdxl|stable-diffusion|kolors|t2i|i2i|image)(?:$|[-_/.0-9])/i;
@@ -613,21 +678,23 @@ export class NewApiModelGateway implements PlatformModelGateway {
 
     const rawText = await readCappedText(response, MAX_JSON_BYTES);
     if (!response.ok) {
-      const parsedErr = parseErrorBody(rawText);
+      const parsedErr = parseErrorBody(rawText, response.status);
       const code =
         parsedErr.code ??
         (response.status === 401
           ? 'unauthorized'
-          : response.status === 403
-            ? 'forbidden_api_key'
-            : response.status === 429
-              ? 'rate_limited'
-              : response.status >= 500
-                ? 'provider_error'
-                : 'invalid_request');
+          : response.status === 402
+            ? 'insufficient_balance'
+            : response.status === 403
+              ? 'forbidden_api_key'
+              : response.status === 429
+                ? 'rate_limited'
+                : response.status >= 500
+                  ? 'provider_error'
+                  : 'invalid_request');
       throw new GatewayError(code, parsedErr.message ?? normalizeGatewayErrorMessage(code, response.status), {
         status: response.status,
-        retryable: response.status === 429 || response.status >= 500,
+        retryable: parsedErr.retryable ?? (response.status === 429 || response.status >= 500),
       });
     }
 
@@ -1108,12 +1175,25 @@ export class NewApiModelGateway implements PlatformModelGateway {
       payload.model = input.modelId;
       payload.input = input.prompt;
       payload.prompt = input.prompt;
+      const normalizedModel = input.modelId.trim().toLowerCase();
+      const isDoubaoBgm = /^doubao-(?:seed-)?music\b/.test(normalizedModel);
+      const isDoubaoSong = /^doubao-(?:seed-)?song\b/.test(normalizedModel);
+      const isMureka = /(?:^|[-_/])mureka(?:$|[-_/.0-9])/.test(normalizedModel);
       const rawDuration = duration ?? duration_seconds ?? seconds;
       if (rawDuration !== undefined && rawDuration !== null && rawDuration !== '') {
         const parsed = Number(rawDuration);
         if (Number.isFinite(parsed)) {
-          payload.duration = Math.round(parsed);
+          let resolvedDuration = Math.round(parsed);
+          if (isDoubaoBgm) {
+            resolvedDuration = Math.min(120, Math.max(30, resolvedDuration));
+          } else if (isDoubaoSong) {
+            resolvedDuration = Math.min(240, Math.max(30, resolvedDuration));
+          }
+          payload.duration = resolvedDuration;
         }
+      }
+      if (isMureka && payload.n === undefined) {
+        payload.n = 1;
       }
       if (typeof lyrics === 'string' && lyrics.trim()) {
         payload.lyrics = lyrics.trim();
@@ -1204,7 +1284,7 @@ export class NewApiModelGateway implements PlatformModelGateway {
 
     if (!response.ok) {
       const rawText = await readCappedText(response, MAX_JSON_BYTES);
-      const parsedErr = parseErrorBody(rawText);
+      const parsedErr = parseErrorBody(rawText, response.status);
       const looksLikeNoSpeechChannel =
         response.status === 404 ||
         parsedErr.code === 'model_not_found' ||
@@ -1216,13 +1296,16 @@ export class NewApiModelGateway implements PlatformModelGateway {
         parsedErr.code ??
         (response.status === 401
           ? 'unauthorized'
-          : response.status === 429
-            ? 'rate_limited'
-            : response.status >= 500
-              ? 'provider_error'
-              : 'invalid_request');
+          : response.status === 402
+            ? 'insufficient_balance'
+            : response.status === 429
+              ? 'rate_limited'
+              : response.status >= 500
+                ? 'provider_error'
+                : 'invalid_request');
       throw new GatewayError(code, parsedErr.message ?? normalizeGatewayErrorMessage(code, response.status), {
         status: response.status,
+        retryable: parsedErr.retryable ?? (response.status === 429 || response.status >= 500),
       });
     }
 

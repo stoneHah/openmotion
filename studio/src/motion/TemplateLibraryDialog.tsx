@@ -502,6 +502,7 @@ export function TemplateLibraryDialog(props: Props) {
     tracking.reportUseClicked(template, 'recreate', view);
     setRecreating(true);
     try {
+      let fellBackFromEditable = false;
       if (isEditableTemplate(template) && props.onPrepareTemplate && props.onOpenProject) {
         let prepared: PreparedTemplateProject | null = null;
         try {
@@ -509,8 +510,9 @@ export function TemplateLibraryDialog(props: Props) {
           const existing = progressRef.current[template.id]?.result;
           prepared = existing ?? (await props.onPrepareTemplate(template, requestId));
         } catch {
-          // Silently fall back to a fresh project when template blobs are unavailable or cloning fails.
+          // Fall back to a fresh project when template blobs are unavailable or cloning fails.
           prepared = null;
+          fellBackFromEditable = true;
         }
         if (prepared) {
           const agentPrompt = buildLocalAgentTemplatePrompt(template, locale, { clonedEditable: true });
@@ -527,6 +529,16 @@ export function TemplateLibraryDialog(props: Props) {
           }
           return;
         }
+      }
+
+      if (fellBackFromEditable) {
+        showToast(
+          isZh
+            ? '模板工程文件暂不可用，已切换为空白项目供 Agent 复刻。'
+            : 'Template project files are unavailable; switched to a blank project for Agent recreation.',
+          'info',
+          'feedback',
+        );
       }
 
       const fallbackPrompt = buildLocalAgentTemplatePrompt(template, locale, { clonedEditable: false });
@@ -565,7 +577,6 @@ export function TemplateLibraryDialog(props: Props) {
     props.onCreatorChange?.(creator);
     if (dialog.current) dialog.current.scrollTop = 0;
   };
-  const credit = preview && templateCredit(preview);
   const resultCount = complete ? visible.length : hasFilters ? undefined : total;
   const countLabel = (count?: number) => count !== undefined ? t('{count} templates', { count }) : loading ? t('Loading templates…') : '';
   const introCount = complete && brandsOnly
@@ -718,11 +729,6 @@ export function TemplateLibraryDialog(props: Props) {
             <h2 ref={detailTitle} tabIndex={handoffPreview ? -1 : undefined} className="om-media-detail-title">{preview.title}</h2>
             {preview.description && <p className={styles.description}>{preview.description}</p>}
             <TemplateReviewSpecs template={preview} />
-            <div className={styles.creator}>
-              <Identity template={preview} />
-              <div>{credit && props.onCreatorChange ? <Button variant="plain" className="om-text-link" onClick={() => chooseCreator(credit.id)}>{credit.name}</Button> : <strong>{preview.authorName || preview.author || preview.brand || 'LXZH Motion'}</strong>}{preview.brand && preview.brand.trim().toLocaleLowerCase() !== (preview.authorName || preview.author || preview.brand).trim().toLocaleLowerCase() && <small>{preview.brand}</small>}</div>
-              {preview.sourceUrl && !/github\.com\/nexu-io\/openmotion/i.test(preview.sourceUrl) && <Tooltip withinDialog wrap label={t('Source')}><a className={styles.sourceLink} href={preview.sourceUrl} target="_blank" rel="noreferrer" onClick={() => tracking.reportDetailLink(preview, 'view_source', detailView.current)} aria-label={t('Source')}><MotionIcon name="arrow-up-right" size={18} /></a></Tooltip>}
-            </div>
             {!handoffPreview && <div className={styles.actions}>
               <div className={styles.recreateActions}>
                 <Button variant="ghost" className="om-button h-auto" data-primary disabled={recreating || props.busy || props.openingDisabled} onClick={() => void recreateWithLocalAgent(preview)}>

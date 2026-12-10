@@ -162,7 +162,7 @@ export function buildLocalAgentTemplatePrompt(
     lines.push(
       editable
         ? '要求：先通过 `openmotion_get_project` 检查当前项目结构、文字与素材占位，保留核心动效与转场节奏，并直接列出可替换的品牌/文案项或按当前主题完成首版可预览效果（不要另建新项目）。'
-        : '要求：先通过 OpenMotion MCP 读取该模板信息与动效参考（如 `opendesign_catalog` / `openmotion_get_template`），拆解镜头结构、动态字体与转场节奏，直接在当前项目中编写可编辑的 HTML/CSS/GSAP 源码（不要另建新项目）。缺少品牌素材时先用贴合主题的高质感占位文案与图形完成可预览首版，完成后简要总结分镜与可替换项。',
+        : '要求：先通过 OpenMotion MCP 读取该模板信息与动效参考（如 `opendesign_catalog` / `openmotion_get_template`），拆解镜头结构、动态字体与转场节奏，直接在当前项目中编写可编辑的 HTML/CSS/GSAP 源码（不要另建新项目）。缺少品牌素材时先用贴合主题的高质感占位文案与图形完成可预览首版。音频方面不要复用原参考视频音轨，请通过 `openmotion_media_use` 与 `openmotion_assets_use` 调用当前工作区可用的 AI 音乐模型（`text-to-audio`，按需配合 `text-to-speech` 旁白）生成贴合该模板节奏与情绪的原创无版权配乐，导入并挂载为 `index.html` 中的 `<audio>` 轨（设置合适音量与淡出；若未配置音频模型则在总结中说明当前为静音版）。完成后简要总结分镜、配乐情况与可替换项。',
     );
     return lines.join('\n');
   }
@@ -180,7 +180,7 @@ export function buildLocalAgentTemplatePrompt(
   lines.push(
     editable
       ? 'Instructions: Inspect the active project with `openmotion_get_project`, keep the core motion and transition pacing intact, and summarize customizable brand/copy slots or apply a clean previewable first pass directly in this project (do not create another project).'
-      : 'Instructions: Inspect the template reference via OpenMotion MCP (`opendesign_catalog` / `openmotion_get_template`), break down its shot cadence, typography, and transitions, and author editable HTML/CSS/GSAP directly into the active project (do not create another project). Use cohesive placeholder copy/graphics where custom brand assets are not yet provided so the preview plays end-to-end, then briefly summarize the scenes and customizable slots.',
+      : 'Instructions: Inspect the template reference via OpenMotion MCP (`opendesign_catalog` / `openmotion_get_template`), break down its shot cadence, typography, and transitions, and author editable HTML/CSS/GSAP directly into the active project (do not create another project). Use cohesive placeholder copy/graphics where custom brand assets are not yet provided so the preview plays end-to-end. For audio, do not reuse copyrighted audio from the reference video—use `openmotion_media_use` and `openmotion_assets_use` to generate original copyright-free BGM (`text-to-audio`, plus `text-to-speech` voiceover if narration fits) matched to the template’s mood, pacing, and duration, import it into the project, and mount it as an `<audio>` track in `index.html` with balanced volume and fade-out (if no audio model is configured, note in the summary that the draft is currently silent). Then briefly summarize the scenes, soundtrack, and customizable slots.',
   );
   return lines.join('\n');
 }

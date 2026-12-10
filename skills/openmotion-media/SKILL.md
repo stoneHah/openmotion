@@ -35,6 +35,7 @@ Read the applicable references before their operations; reuse complete bodies al
 | Operation | Required reference |
 | --- | --- |
 | Define or revise an asset for a film or standalone request | [Planning and modality](references/planning.md) |
+| Craft or improve video BGM / music prompts, entry cuts and mixing (Doubao Music / Mureka V9) | [Music scoring and BGM](../openmotion-music/SKILL.md) (`openmotion://workflow/music/start`) |
 | Discover providers, resolve setup or handle the MCP handbook example | [Discovery and setup](references/setup.md); read-only onboarding needs no project or generation |
 | Submit a new asset, track/resume an existing job, recover a failure or regenerate | [Submission and job recovery](references/jobs.md); new generation uses assets_use, existing media_use jobs retain their original route |
 | Inspect completed candidates, import selected versions or deliver results | [Inspection, adoption and handback](references/inspection.md) |

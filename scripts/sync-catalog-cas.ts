@@ -33,6 +33,10 @@ export {
 const DEFAULT_REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const DEFAULT_CONCURRENCY = 8;
 const MAX_CONCURRENCY = 32;
+const DEFAULT_REMOTE_TIMEOUT_MS = 180_000;
+const CATALOG_MIRROR_POSTER_PATH = 'assets/catalog-poster';
+const CATALOG_MIRROR_PREVIEW_PATH = 'assets/catalog-preview';
+const SHA256_PATH_RE = /^\/files\/([a-f0-9]{64})$/;
 
 function envBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value.trim() === '') return fallback;
@@ -47,8 +51,12 @@ export interface SyncCatalogOptions {
   templateIds?: readonly string[];
   concurrency?: number;
   fetchRemote?: boolean;
+  /** When true, mirror external coverUrl/previewUrl (r.open-design.ai/files/{sha256}) into catalog S3 CAS. */
+  mirrorMedia?: boolean;
   /** When true, fail the sync on transient remote network/HTTP errors instead of marking unavailable. */
   strictRemote?: boolean;
+  /** Per-file remote download timeout in milliseconds (defaults to 180000). */
+  remoteTimeoutMs?: number;
   repoRoot?: string;
   runtimeRoot?: string;
   catalogRoot?: string;
@@ -93,6 +101,8 @@ export function parseSyncCatalogArgs(argv: readonly string[]): SyncCatalogOption
       options.repoOnly = true;
     } else if (arg === '--fetch-remote') {
       options.fetchRemote = true;
+    } else if (arg === '--mirror-media') {
+      options.mirrorMedia = true;
     } else if (arg === '--limit' || arg.startsWith('--limit=')) {
       const raw = arg.includes('=') ? arg.slice('--limit='.length) : argv[++i];
       const parsed = Number(raw);
@@ -175,18 +185,71 @@ function isMediaIntegrityError(error: unknown): boolean {
   return /Media size mismatch|Media SHA-256 mismatch|exceeds its declared size|hash\/length mismatch/i.test(msg);
 }
 
+function parseContentAddressedRemoteUrl(rawUrl: unknown): { url: string; sha256: string } | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hostname !== 'r.open-design.ai') {
+    return null;
+  }
+  const match = SHA256_PATH_RE.exec(parsed.pathname);
+  if (!match) return null;
+  return { url: parsed.toString(), sha256: match[1]! };
+}
+
+function detectMirroredMediaMimeType(bytes: Buffer, contentTypeHeader: string | null, fallback: string): string {
+  if (bytes.byteLength >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png';
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (bytes.byteLength >= 6) {
+    const gifHead = bytes.subarray(0, 6).toString('ascii');
+    if (gifHead === 'GIF87a' || gifHead === 'GIF89a') return 'image/gif';
+  }
+  if (bytes.byteLength >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return 'video/webm';
+  }
+  if (bytes.byteLength >= 12 && bytes.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = bytes.subarray(8, 12).toString('ascii');
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    return 'video/mp4';
+  }
+  const headerMime = contentTypeHeader?.split(';')[0]?.trim().toLowerCase();
+  if (headerMime && headerMime !== 'application/octet-stream' && /^[a-z]+\/[a-z0-9.+-]+$/.test(headerMime)) {
+    return headerMime;
+  }
+  return fallback;
+}
+
 async function fetchVerifiedCatalogRemoteBytes(
   url: string,
-  expectedBytes: number,
+  expectedBytes: number | undefined,
   expectedSha256: string,
   filePath: string,
   fetchImpl: typeof fetch,
-): Promise<Buffer> {
+  timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS,
+): Promise<{ bytes: Buffer; contentType: string | null }> {
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     throw new CatalogRemoteIntegrityError(`Invalid remote catalog asset URL for ${filePath}`);
   }
   if (parsed.hostname === 'releases.open-design.ai') {
+    if (typeof expectedBytes !== 'number' || expectedBytes <= 0) {
+      throw new CatalogRemoteIntegrityError(`Missing expected byte length for ${filePath}`);
+    }
     const lock = { path: filePath, url, bytes: expectedBytes, sha256: expectedSha256 };
     try {
       validateMediaLock(lock);
@@ -197,7 +260,7 @@ async function fetchVerifiedCatalogRemoteBytes(
       );
     }
     try {
-      return await downloadMedia(lock, fetchImpl);
+      return { bytes: await downloadMedia(lock, fetchImpl), contentType: null };
     } catch (error) {
       if (isMediaIntegrityError(error)) {
         throw new CatalogRemoteIntegrityError(error instanceof Error ? error.message : String(error), { cause: error });
@@ -208,21 +271,29 @@ async function fetchVerifiedCatalogRemoteBytes(
   if (parsed.hostname === 'r.open-design.ai' && parsed.pathname === `/files/${expectedSha256}`) {
     const response = await fetchImpl(parsed, {
       redirect: 'error',
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
+    const maxBytes =
+      typeof expectedBytes === 'number' && expectedBytes > 0
+        ? Math.min(expectedBytes, maxLfsAssetBytes)
+        : maxLfsAssetBytes;
     let bytes: Buffer;
     try {
-      bytes = await boundedMediaBody(response, Math.min(expectedBytes, maxLfsAssetBytes));
+      bytes = await boundedMediaBody(response, maxBytes);
     } catch (error) {
       if (isMediaIntegrityError(error)) {
         throw new CatalogRemoteIntegrityError(error instanceof Error ? error.message : String(error), { cause: error });
       }
       throw error;
     }
-    if (bytes.byteLength !== expectedBytes || sha256Hex(bytes) !== expectedSha256) {
+    const lengthMatches =
+      typeof expectedBytes === 'number' && expectedBytes > 0
+        ? bytes.byteLength === expectedBytes
+        : bytes.byteLength > 0;
+    if (!lengthMatches || sha256Hex(bytes) !== expectedSha256) {
       throw new CatalogRemoteIntegrityError(`Downloaded asset hash/length mismatch for ${filePath}`);
     }
-    return bytes;
+    return { bytes, contentType: response.headers.get('content-type') };
   }
   throw new CatalogRemoteIntegrityError(`Unsupported remote catalog asset host for ${filePath}: ${parsed.hostname}`);
 }
@@ -231,7 +302,7 @@ export async function assembleRepositoryTemplate(
   id: string,
   catalogRoot: string,
   repo: LoadedRepositoryCatalog,
-  options: { fetchRemote?: boolean; deferRemoteFetch?: boolean; fetchImpl?: typeof fetch } = {},
+  options: { fetchRemote?: boolean; mirrorMedia?: boolean; deferRemoteFetch?: boolean; fetchImpl?: typeof fetch } = {},
 ): Promise<PreparedCatalogTemplate> {
   const record = repo.records.get(id) as RepoTemplateRecord | undefined;
   if (!record) {
@@ -314,13 +385,15 @@ export async function assembleRepositoryTemplate(
         const remoteUrl = remoteAsset?.url ?? entryFile?.url;
         let fetchedBytes: Buffer | null = null;
         if (options.fetchRemote && !options.deferRemoteFetch && remoteUrl) {
-          fetchedBytes = await fetchVerifiedCatalogRemoteBytes(
-            remoteUrl,
-            pointer.bytes,
-            pointer.sha256,
-            normalizedPath,
-            fetchImpl,
-          );
+          fetchedBytes = (
+            await fetchVerifiedCatalogRemoteBytes(
+              remoteUrl,
+              pointer.bytes,
+              pointer.sha256,
+              normalizedPath,
+              fetchImpl,
+            )
+          ).bytes;
         }
         files.push({
           path: normalizedPath,
@@ -363,13 +436,15 @@ export async function assembleRepositoryTemplate(
     if (remoteAsset) {
       let fetchedBytes: Buffer | null = null;
       if (options.fetchRemote && !options.deferRemoteFetch) {
-        fetchedBytes = await fetchVerifiedCatalogRemoteBytes(
-          remoteAsset.url,
-          remoteAsset.bytes,
-          remoteAsset.sha256,
-          normalizedPath,
-          fetchImpl,
-        );
+        fetchedBytes = (
+          await fetchVerifiedCatalogRemoteBytes(
+            remoteAsset.url,
+            remoteAsset.bytes,
+            remoteAsset.sha256,
+            normalizedPath,
+            fetchImpl,
+          )
+        ).bytes;
       }
       files.push({
         path: normalizedPath,
@@ -399,6 +474,42 @@ export async function assembleRepositoryTemplate(
         isAvailable: false,
         bytes: null,
       });
+    }
+  }
+
+  if (options.mirrorMedia) {
+    if (!record.localMedia?.poster && !allPaths.has(CATALOG_MIRROR_POSTER_PATH)) {
+      const cover = parseContentAddressedRemoteUrl(record.entry.coverUrl);
+      if (cover) {
+        files.push({
+          path: CATALOG_MIRROR_POSTER_PATH,
+          sha256: cover.sha256,
+          sizeBytes: 0,
+          mimeType: 'image/jpeg',
+          metadata: null,
+          isProjectFile: false,
+          isAvailable: false,
+          bytes: null,
+          remoteUrl: cover.url,
+        });
+      }
+    }
+    if (!record.localMedia?.preview && !allPaths.has(CATALOG_MIRROR_PREVIEW_PATH)) {
+      const preview = parseContentAddressedRemoteUrl(record.entry.previewUrl);
+      if (preview) {
+        files.push({
+          path: CATALOG_MIRROR_PREVIEW_PATH,
+          sha256: preview.sha256,
+          sizeBytes: 0,
+          mimeType: 'video/mp4',
+          metadata: null,
+          isProjectFile: false,
+          isAvailable: false,
+          bytes: null,
+          remoteUrl: preview.url,
+          metadataHints: previewHints,
+        });
+      }
     }
   }
 
@@ -504,7 +615,8 @@ export async function syncCatalogCas(
       if (filterIds && !filterIds.has(id)) continue;
       const item = await assembleRepositoryTemplate(id, catalogRoot, repo, {
         fetchRemote: options.fetchRemote,
-        deferRemoteFetch: Boolean(options.fetchRemote),
+        mirrorMedia: options.mirrorMedia,
+        deferRemoteFetch: Boolean(options.fetchRemote || options.mirrorMedia),
         fetchImpl,
       });
       prepared.push(item);
@@ -515,12 +627,16 @@ export async function syncCatalogCas(
   // Deduplicate blobs across all selected templates and upload missing ones with bounded concurrency.
   const uploadedShas = new Set<string>();
   const hydratedMetadataBySha = new Map<string, BlobMetadata>();
+  const hydratedBlobInfoBySha = new Map<string, { sizeBytes: number; mimeType: string }>();
   const inFlightUploads = new Map<string, Promise<void>>();
   let filesProcessed = 0;
   let blobsUploaded = 0;
   let blobsSkipped = 0;
   let blobsDeduplicated = 0;
   let unavailableFiles = 0;
+
+  const isMirroredMediaPath = (filePath: string): boolean =>
+    filePath === CATALOG_MIRROR_POSTER_PATH || filePath === CATALOG_MIRROR_PREVIEW_PATH;
 
   const isImageMissingDimensions = (file: PreparedCatalogFile): boolean => {
     const baseMime = file.mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
@@ -530,9 +646,15 @@ export async function syncCatalogCas(
   const applyPersistedOrHydratedMetadata = async (
     file: PreparedCatalogFile,
     existingMetadataByKey: ReadonlyMap<string, BlobMetadata>,
+    existingBlobInfoByKey: ReadonlyMap<string, { sizeBytes: number; mimeType: string }>,
     key: string,
   ): Promise<void> => {
     if (file.bytes !== null) return;
+    const savedInfo = existingBlobInfoByKey.get(`${file.path}\0${file.sha256}`) ?? hydratedBlobInfoBySha.get(file.sha256);
+    if (savedInfo) {
+      if (file.sizeBytes === 0 && savedInfo.sizeBytes > 0) file.sizeBytes = savedInfo.sizeBytes;
+      if (isMirroredMediaPath(file.path) && savedInfo.mimeType) file.mimeType = savedInfo.mimeType;
+    }
     const saved = existingMetadataByKey.get(`${file.path}\0${file.sha256}`) ?? hydratedMetadataBySha.get(file.sha256);
     if (saved) {
       file.metadata = file.metadata ? { ...file.metadata, ...saved } : { ...saved };
@@ -554,8 +676,15 @@ export async function syncCatalogCas(
   const ensureBlobInS3 = async (
     file: PreparedCatalogFile,
     existingMetadataByKey: ReadonlyMap<string, BlobMetadata>,
+    existingBlobInfoByKey: ReadonlyMap<string, { sizeBytes: number; mimeType: string }>,
   ): Promise<void> => {
-    const canFetchRemote = Boolean(options.fetchRemote && !file.isAvailable && file.bytes === null && file.remoteUrl);
+    const isMirrored = isMirroredMediaPath(file.path);
+    const canFetchRemote = Boolean(
+      (options.fetchRemote || (options.mirrorMedia && isMirrored)) &&
+        !file.isAvailable &&
+        file.bytes === null &&
+        file.remoteUrl,
+    );
     if ((!file.isAvailable || file.bytes === null) && !canFetchRemote) {
       unavailableFiles++;
       return;
@@ -563,7 +692,7 @@ export async function syncCatalogCas(
 
     const key = catalogBlobKey(file.sha256);
     if (uploadedShas.has(file.sha256)) {
-      await applyPersistedOrHydratedMetadata(file, existingMetadataByKey, key);
+      await applyPersistedOrHydratedMetadata(file, existingMetadataByKey, existingBlobInfoByKey, key);
       file.isAvailable = true;
       blobsDeduplicated++;
       return;
@@ -573,7 +702,7 @@ export async function syncCatalogCas(
     if (existingFlight) {
       await existingFlight;
       if (uploadedShas.has(file.sha256)) {
-        await applyPersistedOrHydratedMetadata(file, existingMetadataByKey, key);
+        await applyPersistedOrHydratedMetadata(file, existingMetadataByKey, existingBlobInfoByKey, key);
         file.isAvailable = true;
         blobsDeduplicated++;
       } else {
@@ -584,8 +713,22 @@ export async function syncCatalogCas(
 
     const task = (async () => {
       const existing = await deps.storage.headObject(key);
-      if (existing && existing.contentLength === file.sizeBytes) {
-        await applyPersistedOrHydratedMetadata(file, existingMetadataByKey, key);
+      const sizeMatches =
+        existing !== null &&
+        (file.sizeBytes > 0 ? existing.contentLength === file.sizeBytes : existing.contentLength > 0);
+      if (existing && sizeMatches) {
+        if (file.sizeBytes === 0) {
+          file.sizeBytes = existing.contentLength;
+        }
+        if (
+          isMirrored &&
+          existing.contentType &&
+          existing.contentType !== 'application/octet-stream'
+        ) {
+          file.mimeType = existing.contentType;
+        }
+        await applyPersistedOrHydratedMetadata(file, existingMetadataByKey, existingBlobInfoByKey, key);
+        hydratedBlobInfoBySha.set(file.sha256, { sizeBytes: file.sizeBytes, mimeType: file.mimeType });
         blobsSkipped++;
         file.isAvailable = true;
         uploadedShas.add(file.sha256);
@@ -595,14 +738,22 @@ export async function syncCatalogCas(
       let bytes = file.bytes;
       if (bytes === null && canFetchRemote && file.remoteUrl) {
         try {
-          bytes = await fetchVerifiedCatalogRemoteBytes(
+          const fetched = await fetchVerifiedCatalogRemoteBytes(
             file.remoteUrl,
-            file.sizeBytes,
+            file.sizeBytes > 0 ? file.sizeBytes : undefined,
             file.sha256,
             file.path,
             fetchImpl,
+            options.remoteTimeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS,
           );
+          bytes = fetched.bytes;
           file.bytes = bytes;
+          if (file.sizeBytes === 0) {
+            file.sizeBytes = bytes.byteLength;
+          }
+          if (isMirrored) {
+            file.mimeType = detectMirroredMediaMimeType(bytes, fetched.contentType, file.mimeType);
+          }
           file.metadata = extractCatalogFileMetadata(file.path, bytes, file.mimeType, file.metadataHints);
           if (file.metadata) {
             hydratedMetadataBySha.set(file.sha256, file.metadata);
@@ -633,6 +784,7 @@ export async function syncCatalogCas(
       if (file.metadata) {
         hydratedMetadataBySha.set(file.sha256, file.metadata);
       }
+      hydratedBlobInfoBySha.set(file.sha256, { sizeBytes: file.sizeBytes, mimeType: file.mimeType });
       file.isAvailable = true;
       uploadedShas.add(file.sha256);
     })();
@@ -648,22 +800,56 @@ export async function syncCatalogCas(
   for (const template of prepared) {
     filesProcessed += template.files.length;
     const existingMetadataByKey = new Map<string, BlobMetadata>();
+    const existingBlobInfoByKey = new Map<string, { sizeBytes: number; mimeType: string }>();
     if (!dryRun && template.files.some((file) => file.bytes === null)) {
       const existingRows = await deps.db
         .select({
           path: catalogTemplateFiles.path,
           sha256: catalogTemplateFiles.sha256,
+          sizeBytes: catalogTemplateFiles.sizeBytes,
+          mimeType: catalogTemplateFiles.mimeType,
           metadata: catalogTemplateFiles.metadata,
         })
         .from(catalogTemplateFiles)
         .where(eq(catalogTemplateFiles.templateId, template.id));
       for (const row of existingRows) {
+        const key = `${row.path}\0${row.sha256}`;
         if (row.metadata && typeof row.metadata === 'object') {
-          existingMetadataByKey.set(`${row.path}\0${row.sha256}`, row.metadata as BlobMetadata);
+          existingMetadataByKey.set(key, row.metadata as BlobMetadata);
+        }
+        if (typeof row.sizeBytes === 'number' && row.sizeBytes > 0 && typeof row.mimeType === 'string') {
+          existingBlobInfoByKey.set(key, { sizeBytes: row.sizeBytes, mimeType: row.mimeType });
         }
       }
     }
-    await runWithConcurrency(template.files, concurrency, (file) => ensureBlobInS3(file, existingMetadataByKey));
+    await runWithConcurrency(template.files, concurrency, (file) =>
+      ensureBlobInS3(file, existingMetadataByKey, existingBlobInfoByKey),
+    );
+
+    if (options.mirrorMedia && template.kind === 'prism') {
+      const localMedia: { poster?: string; preview?: string } = {
+        ...((template.metadata.localMedia as { poster?: string; preview?: string } | null | undefined) ?? {}),
+      };
+      const posterFile = template.files.find((file) => file.path === CATALOG_MIRROR_POSTER_PATH);
+      if (posterFile?.isAvailable && posterFile.sizeBytes > 0) {
+        localMedia.poster = CATALOG_MIRROR_POSTER_PATH;
+      }
+      const previewFile = template.files.find((file) => file.path === CATALOG_MIRROR_PREVIEW_PATH);
+      if (previewFile?.isAvailable && previewFile.sizeBytes > 0) {
+        localMedia.preview = CATALOG_MIRROR_PREVIEW_PATH;
+      }
+      if (localMedia.poster || localMedia.preview) {
+        template.metadata = { ...template.metadata, localMedia };
+      }
+      template.files = template.files.filter(
+        (file) => !isMirroredMediaPath(file.path) || (file.isAvailable && file.sizeBytes > 0),
+      );
+    }
+
+    const projectFiles = template.files.filter((file) => file.isProjectFile);
+    template.hasHtmlProject =
+      projectFiles.some((file) => file.path === 'index.html') &&
+      projectFiles.every((file) => file.isAvailable);
 
     if (!dryRun) {
       const now = new Date();
@@ -754,8 +940,17 @@ export async function runSyncCatalogCli(
   if (options.fetchRemote === undefined && envBoolean(env.CATALOG_SYNC_FETCH_REMOTE, false)) {
     options.fetchRemote = true;
   }
+  if (options.mirrorMedia === undefined && envBoolean(env.CATALOG_SYNC_MIRROR_MEDIA, false)) {
+    options.mirrorMedia = true;
+  }
   if (options.strictRemote === undefined && envBoolean(env.CATALOG_SYNC_STRICT_REMOTE, false)) {
     options.strictRemote = true;
+  }
+  if (options.remoteTimeoutMs === undefined && env.CATALOG_SYNC_REMOTE_TIMEOUT_MS?.trim()) {
+    const parsedTimeout = Number(env.CATALOG_SYNC_REMOTE_TIMEOUT_MS.trim());
+    if (Number.isFinite(parsedTimeout) && parsedTimeout >= 1000) {
+      options.remoteTimeoutMs = Math.floor(parsedTimeout);
+    }
   }
 
   const databaseUrl = env.DATABASE_URL?.trim();

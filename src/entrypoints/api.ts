@@ -2456,10 +2456,14 @@ export function createApiApp(deps: CreateApiAppDeps): {
       } : undefined,
       inspectMediaCapabilities: async auth => {
         const models = await gateway.listMediaModels(gatewayCallContextFromAuth(auth));
+        const audioMusic = models.some(model => model.modality === 'audio' && model.mode === 'text-to-audio');
+        const audioSpeech = models.some(model => model.modality === 'audio' && model.mode === 'text-to-speech');
         return {
           image: models.some(model => model.modality === 'image'),
           video: models.some(model => model.modality === 'video'),
           audio: models.some(model => model.modality === 'audio'),
+          audioMusic,
+          audioSpeech,
         };
       },
     });

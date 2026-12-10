@@ -74,6 +74,7 @@ data:
 
   # Catalog CAS sync
   CATALOG_SYNC_FETCH_REMOTE: "true"
+  CATALOG_SYNC_MIRROR_MEDIA: "true"
 
   # Cloud web observability (Sentry DSN injected into Studio SPA HTML; empty = disabled)
   SENTRY_WEB_DSN: ""

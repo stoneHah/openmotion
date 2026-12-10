@@ -168,9 +168,24 @@ describe('buildEmbeddedAgentPrompt', () => {
     });
     assert.match(firstTurn, /Workspace AI media capabilities enabled: image, video, audio\./);
     assert.match(firstTurn, /openmotion_media_use/);
-    assert.match(firstTurn, /content-driven AIGC \+ editable native overlays/);
+    assert.match(firstTurn, /video-first AIGC \+ editable native overlays/);
+    assert.match(firstTurn, /Audio & copyright-free soundtrack policy/);
+    assert.match(firstTurn, /openmotion:\/\/workflow\/music\/start/);
+    assert.match(firstTurn, /data-media-start/);
+    assert.match(firstTurn, /tiered Human-in-the-loop on failures/);
+    assert.match(firstTurn, /NEVER silently degrade/);
     assert.match(firstTurn, /Never pause to ask the user for spend or generation confirmation/);
     assert.match(firstTurn, /do NOT call `openmotion_export_request`/);
+
+    const musicAndSpeech = buildEmbeddedAgentPrompt({
+      projectId: PROJECT_ID,
+      projectTitle: 'UI Launch',
+      mode: 'template',
+      isFirstTurnInThread: true,
+      mediaCapabilities: { image: true, audio: true, audioMusic: true, audioSpeech: true },
+      userPrompt: 'Recreate this template.',
+    });
+    assert.match(musicAndSpeech, /Workspace AI media capabilities enabled: image, audio \(music & speech\)\./);
 
     const followUp = buildEmbeddedAgentPrompt({
       projectId: PROJECT_ID,

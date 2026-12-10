@@ -773,19 +773,22 @@ export function AgentSidebarPanel({
               {t('Uses your local CLI login and edits this project live through OpenMotion MCP.')}
             </p>
             <div className="om-agent-starters">
-              {STARTER_PROMPTS.map((starter) => (
-                <Button
-                  key={starter.tag}
-                  type="button"
-                  variant="plain"
-                  className="om-agent-starter-btn"
-                  disabled={inputDisabled}
-                  onClick={() => void handleSend(starter.text, starter.mode)}
-                >
-                  <span className="om-agent-starter-tag">{t(starter.tag)}</span>
-                  <span>{starter.text}</span>
-                </Button>
-              ))}
+              {STARTER_PROMPTS.map((starter) => {
+                const localizedText = t(starter.text);
+                return (
+                  <Button
+                    key={starter.tag}
+                    type="button"
+                    variant="plain"
+                    className="om-agent-starter-btn"
+                    disabled={inputDisabled}
+                    onClick={() => void handleSend(localizedText, starter.mode)}
+                  >
+                    <span className="om-agent-starter-tag">{t(starter.tag)}</span>
+                    <span>{localizedText}</span>
+                  </Button>
+                );
+              })}
             </div>
           </div>
         ) : (

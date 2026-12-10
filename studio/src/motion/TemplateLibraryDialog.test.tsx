@@ -1959,7 +1959,7 @@ it('shows one-click recreate and queues the local Agent prompt when local Agent 
   }
 });
 
-it('silently falls back to creating a fresh project when editable template cloning fails during one-click recreate', async () => {
+it('falls back to creating a fresh project with a friendly notice when editable template cloning fails during one-click recreate', async () => {
   const create = vi.fn(async (_id?: string, _name?: string, options?: { title?: string; onCreated?: (projectId: string) => void }) => {
     options?.onCreated?.('proj-fallback-1');
     return true;
@@ -2024,13 +2024,37 @@ it('silently falls back to creating a fresh project when editable template cloni
     expect(onOpenProject).not.toHaveBeenCalled();
     expect(create).toHaveBeenCalledWith(undefined, undefined, expect.objectContaining({ title: 'First' }));
     expect(host.textContent).not.toContain('unavailable catalog blobs');
+    expect(document.body.textContent).toContain('模板工程文件暂不可用，已切换为空白项目供 Agent 复刻。');
     const queued = useAgentPanelStore.getState().pendingPrompt;
     expect(queued?.projectId).toBe('proj-fallback-1');
     expect(queued?.mode).toBe('template');
     expect(queued?.prompt).toContain('参考创作');
+    expect(queued?.prompt).toContain('原创无版权配乐');
     expect(queued?.prompt).not.toContain('已克隆至当前项目');
     expect(useAgentPanelStore.getState().columnOpen).toBe(true);
   } finally {
     useAgentPanelStore.setState({ status: null, pendingPrompt: null });
   }
+});
+
+it('hides the publisher and external source link in the template detail dialog', async () => {
+  await act(async () => root.render(
+    <I18nProvider initialLocale="zh-CN">
+      <TemplateLibraryDialog
+        open
+        detailOnly
+        templateId="one"
+        initialTemplate={{ ...items[0], sourceUrl: 'https://x.com/glean/status/123456' } as never}
+        busy={false}
+        error=""
+        onClose={() => {}}
+        onOpen={() => {}}
+      />
+    </I18nProvider>,
+  ));
+
+  const detail = host.querySelector<HTMLDialogElement>('dialog[aria-label="模板预览"]')!;
+  expect(detail.textContent).not.toContain('Ada Designer');
+  expect(detail.textContent).not.toContain('Figma');
+  expect(detail.querySelector('a[href="https://x.com/glean/status/123456"]')).toBeNull();
 });

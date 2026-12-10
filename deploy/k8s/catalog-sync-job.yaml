@@ -81,6 +81,12 @@ spec:
                   name: openmotion-config
                   key: CATALOG_SYNC_FETCH_REMOTE
                   optional: true
+            - name: CATALOG_SYNC_MIRROR_MEDIA
+              valueFrom:
+                configMapKeyRef:
+                  name: openmotion-config
+                  key: CATALOG_SYNC_MIRROR_MEDIA
+                  optional: true
             - name: S3_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:

@@ -214,6 +214,7 @@ export function normalizeGatewayErrorMessage(code?: string, status?: number): st
     return GATEWAY_ERROR_MESSAGES[code];
   }
   if (status === 401) return GATEWAY_ERROR_MESSAGES.unauthorized;
+  if (status === 402) return GATEWAY_ERROR_MESSAGES.insufficient_balance;
   if (status === 403) return GATEWAY_ERROR_MESSAGES.forbidden_api_key;
   if (status === 429) return GATEWAY_ERROR_MESSAGES.rate_limited;
   return GATEWAY_ERROR_MESSAGES.provider_error;

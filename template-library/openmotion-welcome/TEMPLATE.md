@@ -1,4 +1,4 @@
-# OpenMotion Welcome
+# LXZH Motion Welcome
 
 An official, editable welcome film. Fresh editor workspaces and copies selected from the template library use this same source. New project actions create a separate empty composition. Existing projects are never replaced during startup.
 
@@ -49,7 +49,7 @@ The automatic cut detector also flagged changes inside the continuous title, orb
 
 ## Deliberate brand adaptations and remaining differences
 
-- The welcome copy uses OpenMotion, an invitation to create and the repository address. The original competitor comparison, model-version restriction and adoption counter are not current welcome claims.
+- The welcome copy uses LXZH Motion, an invitation to create and the studio label. The original competitor comparison, model-version restriction and adoption counter are not current welcome claims.
 - The reference uses a fully painted sky. The reconstruction combines two clean sky/horizon crops from frame 0 (top 240 pixels and bottom 190 pixels, with the rightmost 60 pixels excluded to remove the recorded pointer) with an interpolated sky wash; cloud placement in the middle differs. No reference title or interface text is baked into that background.
 - Albert Sans is the maintained brand face. Libre Baskerville substitutes for the opening serif. The title uses layered text extrusion rather than the original unknown geometry; silhouettes at steep angles differ.
 - Gallery cards are moving, source-editable drawings. Their sequence and framing follow the reference, but the historical artwork, character demo, exact model logos and fine decorative detail are approximations. Generic badges avoid implying support for unverified individual clients. The growth panel is illustrative and does not claim adoption statistics.

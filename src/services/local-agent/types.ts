@@ -124,6 +124,8 @@ export interface EmbeddedMediaCapabilities {
   readonly image?: boolean;
   readonly video?: boolean;
   readonly audio?: boolean;
+  readonly audioMusic?: boolean;
+  readonly audioSpeech?: boolean;
 }
 
 export interface EmbeddedPromptContext {
@@ -141,7 +143,15 @@ function formatMediaCapabilities(caps?: EmbeddedMediaCapabilities): string | nul
   const enabled: string[] = [];
   if (caps.image) enabled.push('image');
   if (caps.video) enabled.push('video');
-  if (caps.audio) enabled.push('audio');
+  if (caps.audioMusic && caps.audioSpeech) {
+    enabled.push('audio (music & speech)');
+  } else if (caps.audioMusic) {
+    enabled.push('audio (music)');
+  } else if (caps.audioSpeech) {
+    enabled.push('audio (speech/TTS)');
+  } else if (caps.audio) {
+    enabled.push('audio');
+  }
   return enabled.length > 0 ? enabled.join(', ') : null;
 }
 
@@ -179,8 +189,9 @@ export function buildEmbeddedAgentPrompt(ctx: EmbeddedPromptContext): string {
       );
     }
     contextLines.push(
-      '- Media strategy (content-driven AIGC + editable native overlays): Choose the visual medium that fits the subject. When AI image/video/audio capabilities are available, proactively generate AI hero stills, AI video shots (text-to-video or anchor-image-to-video), and AI voiceover/music for cinematic, realistic, product, automotive, lifestyle, architectural, character, or brand promotional videos—do NOT default to pure abstract vectors when photorealistic or cinematic footage fits the brief. Keep native HTML/CSS/SVG/GSAP for editable titles, callouts, spec HUDs, UI demos, precise data charts, captions, transitions, and timeline rhythm (and stay pure native when the video itself is a software UI walkthrough, data explainer, or kinetic typography).',
-      '- Direct AIGC execution: Never pause to ask the user for spend or generation confirmation before generating AI images, videos, or audio. Select the best available model and canvas-matched aspect ratio/size, call `openmotion_assets_use(action="generate")` directly, poll until saved, and import the chosen versions into the project via `openmotion_assets_use(action="import_to_project")`.',
+      '- Media strategy (video-first AIGC + editable native overlays): Choose the visual medium that fits the subject. For physical products, e-commerce demos, lifestyle, food, automotive, architecture, people, or cinematic brand promos: when workspace `video` capability is enabled, default to AI-generated `<video>` shots (T2V for environmental/pain-point/atmospheric shots, and clean anchor-still -> I2V for recurring product/subject hero shots—never feeding a text-heavy collage sheet directly into I2V) as the primary visual plates instead of substituting static photo crops, slide-like image cards, or abstract vectors. Keep native HTML/CSS/SVG/GSAP for timeline editing, transitions, editable titles, callouts, spec HUDs, UI demos, precise data charts, and captions (keeping visuals pure native for software UI walkthroughs, data explainers, or kinetic typography does NOT mean omitting sound).',
+      '- Audio & copyright-free soundtrack policy: Never reuse copyrighted audio tracks from external reference videos when recreating reference-only templates. Whenever workspace audio capabilities are available (`text-to-audio` for music and/or `text-to-speech` for narration), read `openmotion://workflow/music/start` (and `openmotion://workflow/music/recipes` or `openmotion://workflow/music/models` as needed) before generating BGM. Craft structured prompts specifying subgenre, BPM, instrumentation, immediate opening energy (within 2s for short films), mix texture, and strictly-instrumental exclusions—never generic one-liners. For short videos using >=30s generated music, skip slow intros via `data-media-start` so the main groove lands on key visual beats, and mount `<audio>` in `index.html` with balanced `data-volume` (0.65–0.85 solo, 0.18–0.28 ducked under AI voiceover) and `data-fade-out`. If no audio model is configured, note plainly in your summary that the draft is currently silent.',
+      '- Direct AIGC execution & tiered Human-in-the-loop on failures: Never pause to ask the user for spend or generation confirmation before generating AI images, videos, or audio. Select the best available model and canvas-matched aspect ratio/size, call `openmotion_assets_use(action="generate")` directly, poll until saved, and import the chosen versions into the project via `openmotion_assets_use(action="import_to_project")`. If a generation fails: (1) when another model of the same modality is available in `openmotion_media_use`, automatically switch to that fallback model and retry once; (2) if ALL available models for a core visual modality (`video` or `image`) fail—especially on `insufficient_balance`, HTTP 402, quota/trial exhaustion, or permission errors—NEVER silently degrade into static detail-page crops or abstract vectors and never hide the error: stop, report the exact model ID and failure reason to the user, and offer clear next steps (switch/top up model and retry AI generation, upload own clips/photos, or explicitly confirm building a static/native draft first); (3) if only a single non-critical slot fails (e.g., 1 of 5 shots or only BGM), deliver the previewable draft and explicitly list the failed slot and exact error reason so the user can retry or replace it.',
       '- Preview-first delivery (no auto-export): The user is viewing the live interactive preview player and timeline right beside you in Studio (and has an Export button in the top bar). Finish creation and edit turns by saving the editable project so the live preview updates for review and iteration—do NOT call `openmotion_export_request` to render an MP4 unless the user explicitly asks to export, render, or download a video file.',
     );
   }

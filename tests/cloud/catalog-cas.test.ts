@@ -1147,6 +1147,11 @@ describe('Idempotent Catalog CAS Sync (syncCatalogCas)', () => {
         (row) => row.template_id === templateId && row.path === 'assets/lfs/hero.png',
       );
       assert.equal(offlineRow?.is_available, false);
+      const offlineTplRow = offlinePg.tables.catalog_templates.find((row) => row.id === templateId);
+      assert.equal(offlineTplRow?.has_html_project, false, 'has_html_project must be false while any project file is unavailable');
+
+      const onlineTplRow = pg.tables.catalog_templates.find((row) => row.id === templateId);
+      assert.equal(onlineTplRow?.has_html_project, true, 'has_html_project must be true once all project files are available');
 
       await assert.rejects(
         () =>
@@ -1162,6 +1167,126 @@ describe('Idempotent Catalog CAS Sync (syncCatalogCas)', () => {
           ),
         /HTTP 503/i,
       );
+    } finally {
+      await rm(tmpCatalog, { recursive: true, force: true });
+    }
+  });
+
+  it('mirrors external coverUrl and previewUrl into catalog S3 CAS and populates localMedia when mirrorMedia=true', async () => {
+    const tmpCatalog = await mkdtemp(path.join(os.tmpdir(), 'om-catalog-mirror-'));
+    try {
+      const templateId = 'mirror-media-demo';
+      const tplRoot = path.join(tmpCatalog, templateId);
+      await mkdir(path.join(tplRoot, 'source'), { recursive: true });
+
+      const pngBytes = Buffer.alloc(32, 0);
+      pngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      pngBytes.writeUInt32BE(13, 8);
+      pngBytes.write('IHDR', 12, 'ascii');
+      pngBytes.writeUInt32BE(1280, 16);
+      pngBytes.writeUInt32BE(720, 20);
+      const pngSha = createHash('sha256').update(pngBytes).digest('hex');
+      const coverUrl = `https://r.open-design.ai/files/${pngSha}`;
+
+      const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0]);
+      const mp4Sha = createHash('sha256').update(mp4Bytes).digest('hex');
+      const previewUrl = `https://r.open-design.ai/files/${mp4Sha}`;
+
+      await writeFile(
+        path.join(tmpCatalog, 'catalog.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          templateIds: [templateId],
+          publication: {
+            resourceId: 'test-catalog',
+            environment: 'test',
+            channel: 'test',
+            publicationId: 'pub-mirror',
+            defaultLocale: 'en',
+            locales: ['en'],
+          },
+          localeContent: { en: { brands: [] } },
+        }),
+      );
+      await writeFile(
+        path.join(tplRoot, 'template.json'),
+        JSON.stringify({
+          templateId,
+          entry: {
+            templateId,
+            sortOrder: 1,
+            coverUrl,
+            previewUrl,
+            files: [],
+          },
+          locales: { en: { original: { templateName: 'Mirror Media Demo' } } },
+        }),
+      );
+      await writeFile(
+        path.join(tplRoot, 'source/manifest.json'),
+        JSON.stringify({ canvas: { width: 1280, height: 720 }, fps: 30, durationSeconds: 8, files: [] }),
+      );
+
+      const pg = new MockPgHarness();
+      const storage = new MockStorage();
+      let fetchCalls = 0;
+      const mirrorFetch: typeof fetch = async (input) => {
+        fetchCalls++;
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === coverUrl) return new Response(new Uint8Array(pngBytes), { status: 200 });
+        if (url === previewUrl) return new Response(new Uint8Array(mp4Bytes), { status: 200 });
+        return new Response('not found', { status: 404 });
+      };
+
+      const first = await syncCatalogCas(
+        { db: pg.db, storage },
+        { catalogRoot: tmpCatalog, repoOnly: true, mirrorMedia: true, fetchImpl: mirrorFetch },
+      );
+      assert.equal(fetchCalls, 2);
+      assert.equal(first.unavailableFiles, 0);
+      assert.equal(storage.objects.has(catalogBlobKey(pngSha)), true);
+      assert.equal(storage.objects.has(catalogBlobKey(mp4Sha)), true);
+
+      const tplRow = pg.tables.catalog_templates.find((row) => row.id === templateId);
+      assert.deepEqual((tplRow?.metadata as { localMedia?: unknown })?.localMedia, {
+        poster: 'assets/catalog-poster',
+        preview: 'assets/catalog-preview',
+      });
+
+      const posterRow = pg.tables.catalog_template_files.find(
+        (row) => row.template_id === templateId && row.path === 'assets/catalog-poster',
+      );
+      assert.equal(posterRow?.mime_type, 'image/png');
+      assert.equal(posterRow?.size_bytes, pngBytes.byteLength);
+      assert.equal(posterRow?.is_available, true);
+
+      const previewRow = pg.tables.catalog_template_files.find(
+        (row) => row.template_id === templateId && row.path === 'assets/catalog-preview',
+      );
+      assert.equal(previewRow?.mime_type, 'video/mp4');
+      assert.equal(previewRow?.size_bytes, mp4Bytes.byteLength);
+      assert.equal(previewRow?.is_available, true);
+
+      // Re-run idempotently: 0 HTTP fetches, localMedia preserved.
+      fetchCalls = 0;
+      const second = await syncCatalogCas(
+        { db: pg.db, storage },
+        { catalogRoot: tmpCatalog, repoOnly: true, mirrorMedia: true, fetchImpl: mirrorFetch },
+      );
+      assert.equal(fetchCalls, 0);
+      assert.equal(second.unavailableFiles, 0);
+
+      // CatalogService serves the mirrored poster and preview through local /api/templates/:id/* routes.
+      const catalog = new CatalogService({ db: pg.db, storage });
+      const detail = await catalog.getTemplate(templateId);
+      assert.equal(detail.posterUrl, `/api/templates/${templateId}/poster`);
+      assert.equal(detail.previewUrl, `/api/templates/${templateId}/preview`);
+      const resolvedPoster = await catalog.resolvePosterAsset(templateId);
+      assert.equal(resolvedPoster.kind, 'redirect');
+      assert.ok(resolvedPoster.location.includes(pngSha));
+      const resolvedPreview = await catalog.resolvePreviewAsset(templateId);
+      assert.equal(resolvedPreview.kind, 'redirect');
+      assert.ok(resolvedPreview.location.includes(mp4Sha));
     } finally {
       await rm(tmpCatalog, { recursive: true, force: true });
     }
@@ -1389,6 +1514,15 @@ describe('CatalogService Zero-Copy Cloning & Tenant Isolation', () => {
     const zhList = await catalog.listTemplates({ category: 'all', locale: 'zh-CN', limit: 20 });
     const notionZh = zhList.items.find((item) => item.id === 'motion-c74e1725-6fd2-4885-be7f-f1f705e9af66');
     assert.equal(notionZh?.title, 'Custom Agents.');
+
+    // Updating a non-leading built-in template must advance the aggregate catalogVersion
+    const versionBefore = enList.catalogVersion;
+    const welcomeRow = pg.tables.catalog_templates.find((row) => row.id === WELCOME_TEMPLATE_ID)!;
+    const originalVersion = welcomeRow.catalog_version;
+    welcomeRow.catalog_version = `${String(originalVersion)}-updated`;
+    const listAfterUpdate = await catalog.listTemplates({ category: 'all', locale: 'en', limit: 20 });
+    assert.notEqual(listAfterUpdate.catalogVersion, versionBefore);
+    welcomeRow.catalog_version = originalVersion;
 
     // Detail includes instructions, workflowGuide, and file manifest
     const detail = await catalog.getTemplate(WELCOME_TEMPLATE_ID);

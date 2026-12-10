@@ -10,7 +10,7 @@ import {
 const DEFAULT_REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 export const WELCOME_TEMPLATE_ID = 'openmotion-welcome';
-export const WELCOME_PROJECT_TITLE = 'OpenMotion 示例短片';
+export const WELCOME_PROJECT_TITLE = 'LXZH Motion 示例短片';
 export const WELCOME_PROJECT_TITLE_KEY = 'OpenMotion Sample Video' as const;
 export const GSAP_CDN_URL = 'https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js';
 
@@ -52,7 +52,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplateDefinition[] = [
   {
     id: WELCOME_TEMPLATE_ID,
     sortOrder: 0,
-    title: 'OpenMotion Welcome',
+    title: 'LXZH Motion Welcome',
     label: 'Official welcome',
     description:
       'An editable brand welcome with kinetic typography, a motion gallery and a three-dimensional closing mark.',
@@ -60,7 +60,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplateDefinition[] = [
     width: 1920,
     height: 1080,
     posterTime: 3.8,
-    author: 'OpenMotion',
+    author: 'LXZH Motion',
     sourceUrl: 'https://github.com/nexu-io/openmotion/tree/main/template-library/openmotion-welcome',
   },
   {

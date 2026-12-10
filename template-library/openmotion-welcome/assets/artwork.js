@@ -30,7 +30,7 @@ window.WelcomeArt = (() => {
     c.save();c.translate(x,y);c.rotate(rotation);c.drawImage(logos.get(color),-size/2,-size/2,size,size);c.restore();
   }
   function footer(c,label,color='#89918c'){
-    text(c,'OPENMOTION / '+label,24,542,8,color,500,'left');
+    text(c,'LXZH MOTION / '+label,24,542,8,color,500,'left');
     text(c,'EDITABLE BY DESIGN',976,542,8,color,500,'right');
   }
   function comic(c,t){

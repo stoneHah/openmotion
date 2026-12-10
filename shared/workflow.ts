@@ -88,6 +88,14 @@ export const workflowRegistry = {
       codex: 'skills/openmotion-media/references/providers/codex.md',
     },
   },
+  music: {
+    status: 'ready',
+    sections: {
+      start: 'skills/openmotion-music/SKILL.md',
+      recipes: 'skills/openmotion-music/references/recipes.md',
+      models: 'skills/openmotion-music/references/models.md',
+    },
+  },
   game: {
     status: 'ready',
     sections: {
@@ -130,9 +138,9 @@ export const workflowRegistry = {
 export const workflowFiles = workflowRegistry.production.sections;
 export const workflowNames = Object.keys(workflowRegistry);
 export const workflowSections = [...new Set(Object.values(workflowRegistry).flatMap(workflow => Object.keys(workflow.sections)))];
-export const phase1WorkflowNames = ['production', 'director', 'template', 'recreate', 'video-to-template', 'media', 'design', 'game'];
+export const phase1WorkflowNames = ['production', 'director', 'template', 'recreate', 'video-to-template', 'media', 'music', 'design', 'game'];
 export const phase1Skills = ['openmotion-production', 'openmotion-director', 'openmotion-template-to-video', 'openmotion-recreate', 'openmotion-video-to-template'];
-export const supportingSkills = ['openmotion-media', 'openmotion-design'];
+export const supportingSkills = ['openmotion-media', 'openmotion-music', 'openmotion-design'];
 export const packagedSkills = [...phase1Skills, ...supportingSkills];
 /**
  * Game guides are published under the OpenDesign Kernel v2 scheme (`opendesign://workflow/game/*`).
