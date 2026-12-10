@@ -15,10 +15,10 @@ export function formatBalance(balance: string) {
   return value === null ? `$${balance}` : `$${value.toFixed(2)}`;
 }
 
-/** Whether a plan tier string is a concrete user-facing tier rather than an internal fallback (`unknown` / `cloud`). */
+/** Whether a plan tier string is a concrete user-facing tier rather than an internal fallback or deployment marker. */
 export function isDisplayablePlan(plan?: string | null): plan is string {
   const normalized = plan?.trim().toLowerCase();
-  return Boolean(normalized && normalized !== 'unknown' && normalized !== 'cloud');
+  return Boolean(normalized && normalized !== 'unknown' && normalized !== 'cloud' && normalized !== 'self-hosted');
 }
 
 /**

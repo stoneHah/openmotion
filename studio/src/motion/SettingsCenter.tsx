@@ -8,7 +8,7 @@ import { languages, useI18n, type Locale } from '../i18n/I18n';
 import { Select } from '../components/ui/Select';
 import { AppearanceSettings } from './AppearanceSettings';
 import { ModelSettings, ModelSettingsSignInGuide, modelKindLabel, useModelSettingsSignedOut } from './ModelSettings';
-import { AccountSettings } from './AccountSettings';
+import { AccountSettings, useAccountSummary } from './AccountSettings';
 import { PrivacySettings } from './PrivacySettings';
 import { clickMethod, clickOption, trackStudioClick } from './editorTracking';
 import { ModelSwitcher } from './ModelSwitcher';
@@ -65,7 +65,9 @@ export function SettingsCenter({
   const { t } = useI18n();
   const localAgentsEnabled = useCloudFeatureEnabled('localAgents');
   const modelProvidersEnabled = useCloudFeatureEnabled('modelProviders');
-  const sections = visibleSettingsCenterSections(localAgentsEnabled, modelProvidersEnabled);
+  const { account } = useAccountSummary({ eager: false });
+  const sections = visibleSettingsCenterSections(localAgentsEnabled, modelProvidersEnabled)
+    .filter(item => account?.state === 'signed-in' || item.id === 'help' || item.id === 'about');
   const effectiveSection: SettingsSection =
     section === 'providers' && !modelProvidersEnabled
       ? 'models'

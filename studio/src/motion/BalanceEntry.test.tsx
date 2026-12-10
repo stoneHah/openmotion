@@ -79,6 +79,7 @@ it('names the plan under the account name and filters internal placeholder tiers
   expect(isDisplayablePlan('plus')).toBe(true);
   expect(isDisplayablePlan('unknown')).toBe(false);
   expect(isDisplayablePlan('cloud')).toBe(false);
+  expect(isDisplayablePlan('self-hosted')).toBe(false);
   expect(isDisplayablePlan('  ')).toBe(false);
   expect(isDisplayablePlan(null)).toBe(false);
   expect(isDisplayablePlan(undefined)).toBe(false);

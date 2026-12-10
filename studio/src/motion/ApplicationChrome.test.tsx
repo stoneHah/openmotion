@@ -5,7 +5,8 @@ import { cleanupMounted, mountHost, trackedRoot } from '../components/ui/mountHo
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n/I18n';
 import { readStudioUiPreferences } from '../utils/studioUiPreferences';
 import { setVideoStudioOnlyOverride } from '../../../shared/product-profile';
-import { ApplicationAccountMenu, ApplicationHeader } from './ApplicationChrome';
+import { ApplicationAccountMenu, ApplicationHeader, ApplicationPreferencesMenu } from './ApplicationChrome';
+import { HOME_DRAFT_STORAGE_KEY, readAuthPendingDraft } from './authRecoveryStore';
 import { SettingsCenter } from './SettingsCenter';
 import { resetMotionTrackingForTests } from './tracking';
 import { getBrowserTrackingDeviceId } from './trackingDeviceId';
@@ -19,7 +20,7 @@ const accountHook = vi.hoisted(() => ({
   tracertEnabled: false,
 }));
 vi.mock('./WorkspaceFrame', () => ({ useWorkspaceChrome: () => ({ openHome: vi.fn(), openLibrary: vi.fn(), openAssets: vi.fn(), assetsOpen: false, switchingDisabled: false, navigationCollapsed: false }) }));
-vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: accountHook.account, refresh: accountHook.refresh, setAccount: accountHook.setAccount }), AccountSettings: () => null, buildLoginUrl: () => '/auth/login' }));
+vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: accountHook.account, refresh: accountHook.refresh, setAccount: accountHook.setAccount }), AccountSettings: () => null, buildLoginUrl: () => `/auth/login?${new URLSearchParams({ returnTo: `${location.pathname}${location.search}${location.hash}` })}` }));
 vi.mock('./tracertClient', () => ({
   captureTracertEvent: vi.fn(),
   configureTracert: vi.fn(),
@@ -37,7 +38,7 @@ vi.mock('./GitHubLink', () => ({ GitHubLink: () => null }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: vi.fn(async () => ({ version: 'test' })) }));
 
 beforeEach(() => {
-  accountHook.account = null;
+  accountHook.account = { state: 'signed-in', authMode: 'oidc', user: { name: 'Ada' } };
   accountHook.refresh.mockClear();
   accountHook.tracertEnabled = false;
   accountHook.syncIdentity.mockClear();
@@ -60,9 +61,9 @@ afterEach(() => {
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const click = async (element: Element | null) => { expect(element).not.toBeNull(); act(() => (element as HTMLElement).click()); await settle(); };
 
-it('switches the shared locale from the account submenu and keeps settings in sync', async () => {
-  mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings="general" openSettings={() => {}} /><SettingsCenter section="general" onSection={() => {}} openConnections={() => {}} /></I18nProvider>);
-  await click(document.querySelector('[aria-label="Account menu"]'));
+it('switches the shared locale from interface preferences and keeps settings in sync', async () => {
+  mountHost(<I18nProvider initialLocale="en"><ApplicationPreferencesMenu /><SettingsCenter section="general" onSection={() => {}} openConnections={() => {}} /></I18nProvider>);
+  await click(document.querySelector('[aria-label="Interface preferences"]'));
   const language = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Language'))!;
   act(() => { language.focus(); language.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
   await settle();
@@ -72,7 +73,7 @@ it('switches the shared locale from the account submenu and keeps settings in sy
   expect(document.documentElement.lang).toBe('zh-CN');
   expect(document.querySelector('.om-preference-control')?.textContent).toContain('简体中文');
   expect(document.querySelector('.om-settings-main')?.getAttribute('aria-label')).toBe('通用');
-  await click(document.querySelector('[aria-label="账户菜单"]'));
+  await click(document.querySelector('[aria-label="界面偏好"]'));
   const translatedLanguage = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('语言'))!;
   await click(translatedLanguage);
   expect(document.querySelector('[role="menuitemradio"][aria-checked="true"]')?.textContent).toBe('简体中文');
@@ -89,9 +90,9 @@ it('hides upstream GitHub and community links in the account menu and settings r
 
 it('switches the theme from the appearance submenu without navigating to settings', async () => {
   const openSettings = vi.fn();
-  mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings={null} openSettings={openSettings} /></I18nProvider>);
-  const avatar = document.querySelector('[aria-label="Account menu"]');
-  const appearance = () => document.querySelector<HTMLElement>('.om-account-menu [role="menuitem"][aria-haspopup="menu"] .om-menu-label')!
+  mountHost(<I18nProvider initialLocale="en"><ApplicationPreferencesMenu /></I18nProvider>);
+  const avatar = document.querySelector('[aria-label="Interface preferences"]');
+  const appearance = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Interface preferences"] [role="menuitem"][aria-haspopup="menu"] .om-menu-label')!
     .closest<HTMLElement>('[role="menuitem"]')!;
   const submenu = () => document.querySelector('[role="menu"][aria-label="Appearance"]');
   const light = () => [...submenu()!.querySelectorAll('[role="menuitemradio"]')].find(item => item.textContent === 'Light')!;
@@ -114,6 +115,53 @@ it('switches the theme from the appearance submenu without navigating to setting
   expect(appearance().textContent).toBe('AppearanceLight');
   await click(appearance());
   expect(light().getAttribute('aria-checked')).toBe('true');
+});
+
+it('offers guests direct sign-in with their return URL and text draft, without an account or promotional menu', async () => {
+  accountHook.account = { state: 'signed-out', authMode: 'oidc' };
+  history.replaceState(null, '', '/motion?session=s1#draft');
+  localStorage.setItem(HOME_DRAFT_STORAGE_KEY, 'An unfinished video idea');
+  const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+  const openSettings = vi.fn();
+  mountHost(<I18nProvider initialLocale="en"><ApplicationPreferencesMenu /><ApplicationAccountMenu settings={null} openSettings={openSettings} /></I18nProvider>);
+  expect(document.querySelector('[aria-label="Account menu"]')).toBeNull();
+  const signIn = [...document.querySelectorAll('button')].find(button => button.textContent === 'Sign in')!;
+  expect(signIn.disabled).toBe(false);
+  await click(signIn);
+  expect(assign).toHaveBeenCalledTimes(1);
+  expect(new URL(assign.mock.calls[0]![0], location.origin).searchParams.get('returnTo')).toBe('/motion?session=s1#draft');
+  expect(readAuthPendingDraft()).toMatchObject({ action: 'generic', homeDraftSnapshot: 'An unfinished video idea' });
+  expect(readAuthPendingDraft()?.autoResume).toBeUndefined();
+  expect(document.querySelector('.om-epm-dialog')).toBeNull();
+  await click(document.querySelector('[aria-label="Help"]'));
+  expect(openSettings).toHaveBeenCalledWith('help');
+  await click(document.querySelector('[aria-label="Interface preferences"]'));
+  const menu = document.querySelector('[role="menu"][aria-label="Interface preferences"]')!;
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['AppearanceDark', 'LanguageEnglish']);
+});
+
+it('does not expose account actions while authentication is still being checked', () => {
+  accountHook.account = null;
+  mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings={null} openSettings={vi.fn()} /></I18nProvider>);
+  expect(document.querySelector('[aria-label="Account menu"]')).toBeNull();
+  const signIn = [...document.querySelectorAll('button')].find(button => button.textContent === 'Sign in')!;
+  expect(signIn.disabled).toBe(true);
+  expect(signIn.getAttribute('aria-busy')).toBe('true');
+});
+
+it('keeps private settings and irrelevant billing out of the guest help navigation and self-hosted account menu', async () => {
+  accountHook.account = { state: 'signed-out', authMode: 'oidc' };
+  mountHost(<I18nProvider initialLocale="en"><SettingsCenter section="help" onSection={vi.fn()} openConnections={vi.fn()} /></I18nProvider>);
+  expect([...document.querySelectorAll('.om-settings-sections button')].map(item => item.textContent)).toEqual(['Help', expect.stringMatching(/^About /)]);
+  cleanupMounted();
+  accountHook.account = { state: 'signed-in', authMode: 'oidc', plan: 'self-hosted', billingUnavailable: false, upgradeHandoffEnabled: false, user: { name: 'Owner' } };
+  mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings={null} openSettings={vi.fn()} /></I18nProvider>);
+  await click(document.querySelector('[aria-label="Account menu"]'));
+  const labels = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent);
+  expect(labels.some(label => label?.startsWith('Settings'))).toBe(true);
+  expect(labels).toContain('Sign out');
+  expect(labels).not.toContain('Subscription & usage');
+  expect(labels.some(label => label?.includes('Appearance') || label?.includes('Language'))).toBe(false);
 });
 
 it('checks response.ok before suppressing One Tap and broadcasting sign-out from the header menu', async () => {

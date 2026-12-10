@@ -207,6 +207,12 @@ export function resolveNavTrackingPage(
   return resolveActiveWorkspaceRoute(page, context).trackingPage;
 }
 
+export function requiresWorkspaceAuthentication(page: WorkspacePage, context: WorkspaceRouteMatchContext): boolean {
+  const { id } = resolveActiveWorkspaceRoute(page, context);
+  if (id === 'settings') return page.settings !== 'help' && page.settings !== 'about';
+  return id === 'editor' || id === 'assets' || id === 'brand-kit' || (id === 'design' && Boolean(page.designProject));
+}
+
 export function isWorkspacePageOpen(page: WorkspacePage, templatesPage: boolean): boolean {
   return templatesPage
     || page.notFound

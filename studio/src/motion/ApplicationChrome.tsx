@@ -13,10 +13,9 @@ import { HOST_CAPABILITIES } from '../../../shared/desktop-contract';
 import { useWorkspaceChrome } from './WorkspaceFrame';
 import { buildLoginUrl, useAccountSummary } from './AccountSettings';
 import { resolveDefaultConsoleUrl } from './accountOffer';
-import { hasEntitlementModalListeners, openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import { suppressOneTapAfterConfirmedLogout } from './googleOneTap';
 import { clearPrivateSwrCache } from './swrCache';
-import { markAuthenticatedSession } from './authRecoveryStore';
+import { markAuthenticatedSession, saveAuthPendingDraft } from './authRecoveryStore';
 import { optOutOfOdSilentSignIn, useOdSilentSignInPending } from './odSilentSignIn';
 import { clickMethod, clickOption, trackStudioClick } from './editorTracking';
 import { resetMotionTrackingIdentity, syncMotionTrackingIdentity } from './trackingIdentity';
@@ -128,27 +127,14 @@ export function ApplicationHeader({ settings, atExploreHome, onSkill, openAsset,
       <CreativeNavigation {...navigation} overflowActions={compactActions ? workspaceActions : undefined} />
     )}
     <div className="om-app-header-actions">
-      {videoStudioOnly ? (
-        <Tooltip label={t('Settings')} side="bottom">
-          <IconButton
-            variant="plain"
-            type="button"
-            className="om-nav-item"
-            aria-label={t('Settings')}
-            aria-current={settings ? 'page' : undefined}
-            onPointerEnter={() => preloadWorkspacePage('settings')}
-            onFocus={() => preloadWorkspacePage('settings')}
-            onClick={() => openSettings('general')}
-            icon={<RemixIcon name="settings-3-line" size={16} />}
-          />
-        </Tooltip>
-      ) : (
+      {!videoStudioOnly && (
         <>
           {!compactActions && workspaceActions()}
           <PricingEntry trackingPage={navigation.trackingPage} />
         </>
       )}
-      <ApplicationAccountMenu settings={settings} openSettings={openSettings} trackingPage={navigation.trackingPage} />
+      <ApplicationPreferencesMenu />
+      <ApplicationAccountMenu settings={settings} openSettings={openSettings} onSignOut={openHome} trackingPage={navigation.trackingPage} />
       {desktopChrome?.customWindowControls && desktopBridge && (
         <div className="om-desktop-window-controls" role="group" aria-label={t('Window controls')}>
           <IconButton
@@ -195,13 +181,54 @@ export function WorkspaceUtilityActions({ openSettings }: { openSettings: (secti
   </nav>;
 }
 
-export function ApplicationAccountMenu({ settings, openSettings, trackingPage }: {
+export function ApplicationPreferencesMenu() {
+  const { t, locale, setLocale } = useI18n();
+  const theme = useStudioThemePreference();
+  return (
+    <Menu
+      tooltip={t('Interface preferences')}
+      modal={false}
+      side="bottom"
+      align="end"
+      aria-label={t('Interface preferences')}
+      className="om-selection-panel om-menu-panel"
+      trigger={<IconButton variant="plain" type="button" className="om-nav-item" aria-label={t('Interface preferences')} icon={<RemixIcon name="settings-3-line" size={16} />} />}
+    >
+      <MenuSubmenu aria-label={t('Appearance')} className="om-selection-panel om-menu-panel" label={<span className="om-menu-label"><RemixIcon name="sun-line" size={16} />{t('Appearance')}</span>} detail={t(themeLabels[theme])}>
+        <MenuRadioGroup value={theme}>
+          {(['light', 'dark', 'system'] as const).map(value => (
+            <MenuRadioItem key={value} value={value} closeOnClick onClick={event => {
+              if (theme === value) return;
+              trackStudioClick('settings', 'theme_toggle', undefined, clickMethod(event), clickOption(value));
+              setStudioTheme(value);
+            }}>
+              {t(themeLabels[value])}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuSubmenu>
+      <MenuSubmenu
+        aria-label={t('Language')}
+        className="om-selection-panel om-menu-panel"
+        label={<span className="om-menu-label"><RemixIcon name="global-line" size={16} />{t('Language')}</span>}
+        detail={languages.find(language => language.locale === locale)?.label}
+      >
+        <MenuRadioGroup value={locale} onValueChange={value => setLocale(value as Locale)}>
+          {languages.map(language => <MenuRadioItem key={language.locale} value={language.locale} closeOnClick>{language.label}</MenuRadioItem>)}
+        </MenuRadioGroup>
+      </MenuSubmenu>
+    </Menu>
+  );
+}
+
+export function ApplicationAccountMenu({ settings, openSettings, onSignOut, trackingPage }: {
   settings: SettingsSection | null;
   openSettings: (section: SettingsSection) => void;
+  onSignOut?: () => void;
   trackingPage?: CreativePage;
 }) {
-  const { t, locale, setLocale } = useI18n();
-  const { account, refresh, setAccount } = useAccountSummary();
+  const { t } = useI18n();
+  const { account, error, refresh, setAccount } = useAccountSummary();
   const silentSignInPending = useOdSilentSignInPending();
   useEffect(() => {
     if (!account) return;
@@ -233,8 +260,6 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
       document.removeEventListener('visibilitychange', onReturn);
     };
   }, [signedIn, refresh]);
-  const cloudWeb = useCloudWebMode();
-  const theme = useStudioThemePreference();
   const desktopApp = isDesktopApp();
   const updater = useDesktopUpdateState();
   const updateState = desktopApp ? updater.state : null;
@@ -267,6 +292,7 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
       // Publish the signed-out account before clearing private data so every surface switches in one render
       // instead of briefly showing emptied signed-in pages (the sign-out flash).
       setAccount({ state: 'signed-out', consoleUrl: account?.consoleUrl || resolveDefaultConsoleUrl(), authMode: account?.authMode ?? 'oidc' });
+      onSignOut?.();
       clearPrivateSwrCache();
       resetMotionTrackingIdentity();
       window.dispatchEvent(new Event('motion:account-changed'));
@@ -275,6 +301,22 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
     }
   }
 
+  if (!signedIn) {
+    const pending = silentSignInPending || (!account && !error);
+    return <>
+      <Tooltip label={t('Help')} side="bottom">
+        <IconButton variant="plain" type="button" className="om-nav-item" aria-label={t('Help')} onClick={() => openSettings('help')} icon={<RemixIcon name="question-line" size={16} />} />
+      </Tooltip>
+      <Button variant="secondary" size="sm" type="button" disabled={pending} aria-busy={pending || undefined} onClick={() => {
+        saveAuthPendingDraft({ action: 'generic' });
+        const loginUrl = buildLoginUrl(undefined, { hookId: 'header_signin' });
+        if (isDesktopApp()) void startDesktopBrowserLogin({ loginUrl });
+        else window.location.assign(loginUrl);
+      }}>{t('Sign in')}</Button>
+    </>;
+  }
+
+  const showSubscription = !account.billingUnavailable && (planText !== null || balance !== null || share !== null || account.upgradeHandoffEnabled === true);
   return (
     <Menu
       tooltip={t('Account menu')}
@@ -293,17 +335,8 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
           onPointerEnter={() => preloadWorkspacePage('settings')}
           onFocus={() => preloadWorkspacePage('settings')}
         >
-          <span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>
-            {signedIn ? (
-              <AccountAvatar initial={avatarInitial} share={share} />
-            ) : silentSignInPending ? (
-              <span className="ui-skeleton om-avatar-skeleton" data-testid="od-silent-signin-avatar" />
-            ) : (
-              <>
-                <RemixIcon className="om-default-avatar-icon om-default-avatar-icon-outline" name="user-3-line" size={14} />
-                <svg className="om-default-avatar-icon om-default-avatar-icon-solid" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 22H4V20C4 17.2386 6.23858 15 9 15H15C17.7614 15 20 17.2386 20 20V22ZM12 13C8.68629 13 6 10.3137 6 7C6 3.68629 8.68629 1 12 1C15.3137 1 18 3.68629 18 7C18 10.3137 15.3137 13 12 13Z" /></svg>
-              </>
-            )}
+          <span className="om-avatar" aria-hidden="true" data-round>
+            <AccountAvatar initial={avatarInitial} share={share} />
             {hasPendingDesktopUpdate && <span className="om-desktop-update-dot" />}
           </span>
           {isDevMode && <span className="om-badge" data-active="true">{t('Dev')}</span>}
@@ -347,37 +380,16 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
           </MenuItem>
         </>
       )}
-      <MenuSeparator />
-      <MenuItem onClick={() => openSettings('subscription')}>
-        <span className="om-menu-label"><RemixIcon name="bank-card-line" size={16} />{t('Subscription & usage')}</span>
-      </MenuItem>
+      {showSubscription && <>
+        <MenuSeparator />
+        <MenuItem onClick={() => openSettings('subscription')}>
+          <span className="om-menu-label"><RemixIcon name="bank-card-line" size={16} />{t('Subscription & usage')}</span>
+        </MenuItem>
+      </>}
       <MenuSeparator />
       <MenuItem shortcut="⌘ ," onClick={() => openSettings('general')}>
         <span className="om-menu-label"><RemixIcon name="settings-3-line" size={16} />{t('Settings')}</span>
       </MenuItem>
-      <MenuSubmenu aria-label={t('Appearance')} className="om-selection-panel om-menu-panel" label={<span className="om-menu-label"><RemixIcon name="sun-line" size={16} />{t('Appearance')}</span>} detail={t(themeLabels[theme])}>
-        <MenuRadioGroup value={theme}>
-          {(['light', 'dark', 'system'] as const).map(value => (
-            <MenuRadioItem key={value} value={value} closeOnClick onClick={event => {
-              if (theme === value) return;
-              trackStudioClick('settings', 'theme_toggle', undefined, clickMethod(event), clickOption(value));
-              setStudioTheme(value);
-            }}>
-              {t(themeLabels[value])}
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-      </MenuSubmenu>
-      <MenuSubmenu
-        aria-label={t('Language')}
-        className="om-selection-panel om-menu-panel"
-        label={<span className="om-menu-label"><RemixIcon name="global-line" size={16} />{t('Language')}</span>}
-        detail={languages.find(language => language.locale === locale)?.label}
-      >
-        <MenuRadioGroup value={locale} onValueChange={value => setLocale(value as Locale)}>
-          {languages.map(language => <MenuRadioItem key={language.locale} value={language.locale} closeOnClick>{language.label}</MenuRadioItem>)}
-        </MenuRadioGroup>
-      </MenuSubmenu>
       <MenuSeparator />
       <MenuItem onClick={() => openSettings('help')}>
         <span className="om-menu-label"><RemixIcon name="question-line" size={16} />{t('Help')}</span>
@@ -385,28 +397,9 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
       {!isDevMode && (
         <>
           <MenuSeparator />
-          {signedIn ? (
-            <MenuItem onClick={() => void signOut()}>
-              <span className="om-menu-label"><RemixIcon name="login-box-line" mirrored size={16} />{t('Sign out')}</span>
-            </MenuItem>
-          ) : (
-            <MenuItem
-              onClick={() => {
-                const loginUrl = buildLoginUrl(undefined, { hookId: 'header_signin' });
-                if (isDesktopApp()) {
-                  void startDesktopBrowserLogin({ loginUrl });
-                  return;
-                }
-                if (cloudWeb && hasEntitlementModalListeners()) {
-                  openEntitlementModal({ mode: 'guest', hookId: 'header_signin' });
-                  return;
-                }
-                window.location.assign(loginUrl);
-              }}
-            >
-              <span className="om-menu-label"><RemixIcon name="login-box-line" size={16} />{t('Sign in')}</span>
-            </MenuItem>
-          )}
+          <MenuItem onClick={() => void signOut()}>
+            <span className="om-menu-label"><RemixIcon name="login-box-line" mirrored size={16} />{t('Sign out')}</span>
+          </MenuItem>
         </>
       )}
     </Menu>

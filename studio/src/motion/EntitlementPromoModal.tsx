@@ -224,39 +224,6 @@ export function EntitlementPromoModal({
                     <p>{t('Build and share with one click')}</p>
                   </div>
 
-                  <div className="om-epm-models">
-                    <div className="om-epm-strip">
-                      <div className="om-epm-strip-cell">
-                        <div className="om-epm-code">{`// Claude Opus 5.5\nconst game = new Game({\n  title: 'Abyss Run',\n  player: Submarine(),\n});\ngame.start();`}</div>
-                        <span>{t('Code')}</span>
-                      </div>
-                      <div className="om-epm-strip-cell">
-                        <img className="om-epm-kb" src={mediaUrl('strip-image-thumb.webp')} loading="lazy" alt="" />
-                        <span>{t('Image')}</span>
-                      </div>
-                      <div className="om-epm-strip-cell">
-                        {renderClip(isGuest ? 'top1-figma.mp4' : 'spotify-next-level.mp4')}
-                        <span>{t('Video')}</span>
-                      </div>
-                      <div className="om-epm-strip-cell om-epm-strip-audio">
-                        <div className="om-epm-wave">
-                          {Array.from({ length: 14 }, (_, i) => (
-                            <i key={i} style={{ animationDelay: `${(i % 7) * -0.14}s` }} />
-                          ))}
-                        </div>
-                        <span>{t('Audio')}</span>
-                      </div>
-                    </div>
-                    <div className="om-epm-mlist">
-                      <h4><em>46</em> {t('top AI models')}</h4>
-                      <div className="om-epm-mrow"><span>{t('Flagship')}</span><div>Claude Fable 5.2, GPT-6.2 Astra</div><span className="om-epm-st is-pro">Pro</span></div>
-                      <div className="om-epm-mrow"><span>{t('Chat & Code')}</span><div>{t('Claude Opus 5.5 & 29 more')}</div><span className="om-epm-st is-plus">Plus</span></div>
-                      <div className="om-epm-mrow"><span>{t('Image')}</span><div>{t('Seedream 5.5, GPT Image 2.6 & 6 more')}</div><span className="om-epm-st is-plus">Plus</span></div>
-                      <div className="om-epm-mrow"><span>{t('Video')}</span><div>{t('SeeDance 2.5, Wan 2.7 & 3 more')}</div><span className="om-epm-st is-plus">Plus</span></div>
-                      <div className="om-epm-mrow"><span>{t('Audio & Music')}</span><div>{t('ElevenLabs V3, Music V2 & 3 more')}</div><span className="om-epm-st is-plus">Plus</span></div>
-                    </div>
-                  </div>
-
                   <div className="om-epm-card is-res">
                     <div className="om-epm-vis">{renderClip('themes-animated-gallery.webm')}</div>
                     <h4><span className="om-epm-num">291</span> {t('Motion templates')}</h4>

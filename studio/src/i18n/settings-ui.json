@@ -1,5 +1,6 @@
 {
   "zh-CN": {
+    "Interface preferences": "界面偏好",
     "owner": "所有者",
     "admin": "管理员",
     "editor": "编辑者",
@@ -555,6 +556,7 @@
     "Connect WorkBuddy": "连接 WorkBuddy"
   },
   "ja": {
+    "Interface preferences": "表示設定",
     "owner": "所有者",
     "admin": "管理者",
     "editor": "編集者",
@@ -879,6 +881,7 @@
     "Connect WorkBuddy": "WorkBuddy に接続"
   },
   "ko": {
+    "Interface preferences": "화면 환경설정",
     "owner": "소유자",
     "admin": "관리자",
     "editor": "편집자",
@@ -1098,6 +1101,7 @@
     "Connect WorkBuddy": "WorkBuddy 연결"
   },
   "de": {
+    "Interface preferences": "Darstellungseinstellungen",
     "owner": "Inhaber",
     "admin": "Administrator",
     "editor": "Bearbeiter",
@@ -1317,6 +1321,7 @@
     "Connect WorkBuddy": "WorkBuddy verbinden"
   },
   "fr": {
+    "Interface preferences": "Préférences d’affichage",
     "owner": "Propriétaire",
     "admin": "Administrateur",
     "editor": "Éditeur",
@@ -1536,6 +1541,7 @@
     "Connect WorkBuddy": "Connecter WorkBuddy"
   },
   "ru": {
+    "Interface preferences": "Настройки интерфейса",
     "owner": "Владелец",
     "admin": "Администратор",
     "editor": "Редактор",
@@ -1755,6 +1761,7 @@
     "Connect WorkBuddy": "Подключить WorkBuddy"
   },
   "es": {
+    "Interface preferences": "Preferencias de interfaz",
     "owner": "Propietario",
     "admin": "Administrador",
     "editor": "Editor",
@@ -1974,6 +1981,7 @@
     "Connect WorkBuddy": "Conectar WorkBuddy"
   },
   "pt-BR": {
+    "Interface preferences": "Preferências da interface",
     "owner": "Proprietário",
     "admin": "Administrador",
     "editor": "Editor",
@@ -2193,6 +2201,7 @@
     "Connect WorkBuddy": "Conectar WorkBuddy"
   },
   "it": {
+    "Interface preferences": "Preferenze dell’interfaccia",
     "owner": "Proprietario",
     "admin": "Amministratore",
     "editor": "Editor",
@@ -2412,6 +2421,7 @@
     "Connect WorkBuddy": "Connetti WorkBuddy"
   },
   "tr": {
+    "Interface preferences": "Arayüz tercihleri",
     "owner": "Sahip",
     "admin": "Yönetici",
     "editor": "Düzenleyici",

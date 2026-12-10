@@ -48,6 +48,7 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { reportCreativeClick } from './exploreTracking';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
+import { HOME_DRAFT_STORAGE_KEY } from './authRecoveryStore';
 import './motionPromptHero.css';
 
 const DEFAULT_MODEL_SENTINEL = '__default__';
@@ -138,6 +139,25 @@ export function MotionPromptHero({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<PendingAgentAttachment[]>([]);
   attachmentsRef.current = attachments;
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(HOME_DRAFT_STORAGE_KEY);
+      if (saved) editorRef.current?.setText(saved);
+    } catch {
+      // Drafts remain usable when browser storage is unavailable.
+    }
+  }, []);
+
+  const updateSegments = useCallback((next: ComposerSegment[]) => {
+    setSegments(next);
+    const text = next.map(segment => segment.type === 'text' ? segment.text : `@${segment.attachment.name}`).join('');
+    try {
+      localStorage.setItem(HOME_DRAFT_STORAGE_KEY, text);
+    } catch {
+      // Keep editing available if browser storage is full or disabled.
+    }
+  }, []);
 
   const agentStatus = useAgentPanelStore((s) => s.status);
   const agentStatusError = useAgentPanelStore((s) => s.statusError);
@@ -444,7 +464,7 @@ export function MotionPromptHero({
                 ? '描述你想制作的视频，输入 @ 可在句中引用素材库…'
                 : t('Describe the video you want to create…')
           }
-          onSegmentsChange={setSegments}
+          onSegmentsChange={updateSegments}
           onMentionChange={mentionState.setMentionContext}
           onMentionKeyDown={mentionState.handleKeyDown}
           onSubmit={() => {
