@@ -3,6 +3,7 @@ import { StrictMode, act, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { RouterProvider, useLocation, useMatches, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setVideoStudioOnlyOverride } from '../../../shared/product-profile';
 import {
   StudioRouterProvider,
   createAppRouter,
@@ -543,5 +544,16 @@ describe('LegacyQueryRedirect', () => {
 
     expect(observed).toBe('/brand-kit/mine?embed=1&templates=1#project/p1');
     expect(workspaceHistoryIndex()).toBe(0);
+  });
+
+  it('redirects bare / directly to /motion in video-studio-only mode', () => {
+    setVideoStudioOnlyOverride(true);
+    try {
+      expect(resolveLegacyQueryRedirect('/', '')).toBe('/motion');
+      expect(resolveLegacyQueryRedirect('/', '?embed=1')).toBe('/motion?embed=1');
+      expect(resolveLegacyQueryRedirect('/', '?page=explore')).toBe('/motion');
+    } finally {
+      setVideoStudioOnlyOverride(null);
+    }
   });
 });

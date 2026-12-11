@@ -44,9 +44,16 @@ The [Assets workspace](assets.md) can execute conversations through an installed
 
 ## Embedded project conversations
 
-### OIDC local operator access
+### Desktop App local Agent bridge (all environments & OIDC users)
 
-A native local API can keep `NODE_ENV=development` and `LOCAL_AGENT_BRIDGE_ENABLED=true` while using `AUTH_MODE=oidc`. Set `LOCAL_AGENT_OPERATOR_OIDC_SUB` to the designated operator's immutable provider subject. Owning another workspace does not authorize host access. Without an exact subject match, status returns disabled with no provider metadata and execution, history, thread controls and WorkBuddy authorization return 403. Production continues to prohibit the host CLI bridge.
+In the standard **Desktop App + Self-Hosted Backend** topology, the Electron Desktop App hosts Claude Code, Codex, and WorkBuddy directly on the user's computer through the `UniversalHostBridge` `localAgent` capability (`packages/local-agent-runner/`). Every authenticated user (all OIDC and dev accounts across development, staging, and production) can use embedded Agents without configuring `LOCAL_AGENT_OPERATOR_OIDC_SUB` or enabling server-side CLI execution:
+
+- **Turn coordination (`/motion-api/agent-bridge/*`)**: The self-hosted backend persists project messages and per-Agent thread IDs, assembles the context prompt, and issues a short-lived user/workspace-scoped non-admin ephemeral MCP PAT on `turns/prepare`, revoking it immediately on `turns/complete` (with auth-cache TTL expiry as backup).
+- **Origin pinning**: The Desktop main process verifies that `mcp.mcpUrl` matches the active authorized Studio origin's `/mcp` path before launching a local CLI process, never logs bearer tokens, and aborts active runs on quit.
+
+### OIDC local operator access (browser dev-server fallback)
+
+When running Studio in a regular browser (outside the Desktop App), a native local API can keep `NODE_ENV=development` and `LOCAL_AGENT_BRIDGE_ENABLED=true` while using `AUTH_MODE=oidc`. Set `LOCAL_AGENT_OPERATOR_OIDC_SUB` to the designated operator's immutable provider subject. Owning another workspace does not authorize host access. Without an exact subject match, status returns disabled with no provider metadata and execution, history, thread controls and WorkBuddy authorization return 403. Production continues to prohibit the server-side host CLI bridge.
 
 OIDC turns receive a temporary user/workspace-scoped MCP PAT with no `workspace:admin` scope, a lifetime bounded by the turn timeout plus 60 seconds, and cleanup on completion, cancellation, timeout or failure. Auth-cache expiration covers an interrupted process. These credentials do not create entries in Account Settings. External Agents continue to use normal OAuth 2.1 or user-managed PATs; browser session cookies are never MCP credentials.
 

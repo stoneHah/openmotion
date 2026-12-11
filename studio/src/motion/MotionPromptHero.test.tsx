@@ -539,4 +539,53 @@ describe('MotionPromptHero', () => {
       }),
     );
   });
+
+  it('clears lingering <br> and keeps caret at offset 0 after deleting @ mention trigger', async () => {
+    vi.spyOn(assetClient, 'assetRequest').mockResolvedValue({
+      assets: [],
+      total: 0,
+      nextOffset: null,
+    });
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(
+        <I18nProvider initialLocale="zh-CN">
+          <WorkspaceChromeContext.Provider value={makeChrome()}>
+            <MotionPromptHero editorDisabled={false} onOpenEditor={vi.fn()} />
+          </WorkspaceChromeContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const editor = host.querySelector<HTMLDivElement>('.om-motion-composer-textarea')!;
+    editor.focus();
+
+    await act(async () => {
+      editor.textContent = '@';
+      const sel = window.getSelection();
+      if (sel && editor.firstChild) {
+        const range = document.createRange();
+        range.setStart(editor.firstChild, 1);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(editor.getAttribute('data-empty')).toBeNull();
+
+    // Simulate Chromium leaving a trailing <br> after deleting the final "@" character.
+    await act(async () => {
+      editor.innerHTML = '<br>';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    expect(editor.getAttribute('data-empty')).toBe('true');
+    expect(editor.childNodes.length).toBe(0);
+    const sel = window.getSelection();
+    expect(sel?.rangeCount).toBeGreaterThan(0);
+    expect(sel?.getRangeAt(0).startContainer).toBe(editor);
+    expect(sel?.getRangeAt(0).startOffset).toBe(0);
+  });
 });

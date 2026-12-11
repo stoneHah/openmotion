@@ -14,6 +14,7 @@ import {
   GatewayError,
   buildGatewayPollError,
   normalizeGatewayErrorMessage,
+  parseRetryAfterMs,
   type GatewayBillingSummary,
   type GatewayCallContext,
   type GatewaySubmitInput,
@@ -177,9 +178,11 @@ function parseErrorBody(
     }
 
     const code =
-      outerCode && !GENERIC_OUTER_ERROR_CODES.has(outerCode)
-        ? outerCode
-        : (innerCode ?? outerCode);
+      embedded?.httpCode === 429 && innerCode !== 'tier_limit_exceeded'
+        ? 'rate_limited'
+        : outerCode && !GENERIC_OUTER_ERROR_CODES.has(outerCode)
+          ? outerCode
+          : (innerCode ?? (httpStatus === 429 ? 'rate_limited' : outerCode));
     const retryable =
       embedded?.httpCode === 429 || (embedded?.httpCode !== undefined && embedded.httpCode >= 500)
         ? true
@@ -695,6 +698,7 @@ export class NewApiModelGateway implements PlatformModelGateway {
       throw new GatewayError(code, parsedErr.message ?? normalizeGatewayErrorMessage(code, response.status), {
         status: response.status,
         retryable: parsedErr.retryable ?? (response.status === 429 || response.status >= 500),
+        retryAfterMs: response.status === 429 ? parseRetryAfterMs(response.headers.get('retry-after')) : undefined,
       });
     }
 
@@ -1306,6 +1310,7 @@ export class NewApiModelGateway implements PlatformModelGateway {
       throw new GatewayError(code, parsedErr.message ?? normalizeGatewayErrorMessage(code, response.status), {
         status: response.status,
         retryable: parsedErr.retryable ?? (response.status === 429 || response.status >= 500),
+        retryAfterMs: response.status === 429 ? parseRetryAfterMs(response.headers.get('retry-after')) : undefined,
       });
     }
 

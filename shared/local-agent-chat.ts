@@ -78,15 +78,21 @@ export interface LocalAgentChatMessage {
   readonly error?: string;
 }
 
+export interface LocalAgentActiveRunSnapshot {
+  readonly runId: string;
+  readonly provider: LocalAgentProviderId;
+  readonly startedAt?: string;
+  readonly text?: string;
+  readonly thinking?: string;
+  readonly toolSteps?: readonly LocalAgentToolStep[];
+}
+
 export interface LocalAgentProjectHistory {
   readonly projectId: string;
   readonly sessionId: string;
   readonly messages: readonly LocalAgentChatMessage[];
   readonly threads: Partial<Record<LocalAgentProviderId, string>>;
-  readonly activeRun: {
-    readonly runId: string;
-    readonly provider: LocalAgentProviderId;
-  } | null;
+  readonly activeRun: LocalAgentActiveRunSnapshot | null;
 }
 
 export type AgentStageStatus = 'active' | 'awaiting_confirm' | 'done';

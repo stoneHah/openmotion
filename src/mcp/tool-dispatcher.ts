@@ -624,6 +624,13 @@ export class McpToolDispatcher {
 
       case 'openmotion_create_project': {
         requireToolScopes(auth, ['projects:write']);
+        if (auth.embeddedProjectId) {
+          throw new CloudError(
+            'INVALID_ARGUMENT',
+            `Embedded Studio Agent is bound to active project "${auth.embeddedProjectId}". Do not create another project with openmotion_create_project — inspect and edit project "${auth.embeddedProjectId}" directly using openmotion_get_project and openmotion_edit_project (and use openmotion_manage_project with action="rename" if it still has a placeholder title like "Untitled Project").`,
+            { status: 400, applied: false },
+          );
+        }
         if (!this.ports.projects) {
           throw new CloudError('SERVICE_UNAVAILABLE', 'Project service is not wired', { status: 503, applied: false });
         }

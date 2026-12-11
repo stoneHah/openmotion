@@ -42,9 +42,10 @@ export function pageMetadata(locale = 'zh-CN') {
 
 const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 export const faviconLinks = () => [
-  `<link rel="icon" type="image/png" sizes="32x32" href="${designSystemAsset('brand/favicon-32.png')}" />`,
-  `<link rel="icon" type="image/svg+xml" sizes="any" href="${designSystemAsset(brand.favicon)}?v=2" />`,
-  `<link rel="apple-touch-icon" sizes="180x180" href="${designSystemAsset('brand/apple-touch-icon.png')}" />`,
+  `<link rel="icon" type="image/png" sizes="16x16" href="${designSystemAsset('brand/favicon-16.png')}?v=3" />`,
+  `<link rel="icon" type="image/png" sizes="32x32" href="${designSystemAsset('brand/favicon-32.png')}?v=3" />`,
+  `<link rel="icon" type="image/svg+xml" sizes="any" href="${designSystemAsset(brand.favicon)}?v=3" />`,
+  `<link rel="apple-touch-icon" sizes="180x180" href="${designSystemAsset('brand/apple-touch-icon.png')}?v=3" />`,
 ].join('\n');
 
 /** Static HTML and the hydrated UI use the same copy, including no-JS startup/errors. */

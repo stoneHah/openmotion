@@ -306,7 +306,22 @@ export const InlineMentionEditor = forwardRef<InlineMentionEditorHandle, InlineM
       const el = editorRef.current;
       if (!el) return;
       const segments = readDomSegments(el, mentionsRegistryRef.current);
-      const hasAny = segments.some((seg) => seg.type === 'mention' || seg.text.trim().length > 0);
+      const hasAny = segments.some((seg) => seg.type === 'mention' || seg.text.length > 0);
+      if (!hasAny && !composingRef.current && el.childNodes.length > 0) {
+        // Strip lingering browser <br> or empty text nodes so the caret stays at offset 0.
+        el.innerHTML = '';
+        if (typeof document !== 'undefined' && document.activeElement === el) {
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.setStart(el, 0);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            savedRangeRef.current = range.cloneRange();
+          }
+        }
+      }
       setIsEmpty(!hasAny);
       // Prune registry entries no longer present in DOM.
       const aliveIds = new Set(segments.filter((s) => s.type === 'mention').map((s) => s.id));

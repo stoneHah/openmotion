@@ -194,11 +194,12 @@ export class GatewayError extends Error {
   readonly status?: number;
   readonly retryable: boolean;
   readonly outcomeUnknown: boolean;
+  readonly retryAfterMs?: number;
 
   constructor(
     code: string,
     message?: string,
-    options: { status?: number; retryable?: boolean; outcomeUnknown?: boolean } = {},
+    options: { status?: number; retryable?: boolean; outcomeUnknown?: boolean; retryAfterMs?: number } = {},
   ) {
     super(message ?? GATEWAY_ERROR_MESSAGES[code] ?? 'OpenDesign model gateway request failed');
     this.name = 'GatewayError';
@@ -206,7 +207,26 @@ export class GatewayError extends Error {
     this.status = options.status;
     this.retryable = options.retryable ?? false;
     this.outcomeUnknown = options.outcomeUnknown ?? OUTCOME_UNKNOWN_CODES.has(code);
+    this.retryAfterMs =
+      typeof options.retryAfterMs === 'number' && Number.isFinite(options.retryAfterMs) && options.retryAfterMs > 0
+        ? Math.ceil(options.retryAfterMs)
+        : undefined;
   }
+}
+
+export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs = Date.now()): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1_000) : undefined;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs) && targetMs > nowMs) {
+    return Math.ceil(targetMs - nowMs);
+  }
+  return undefined;
 }
 
 export function normalizeGatewayErrorMessage(code?: string, status?: number): string {

@@ -456,7 +456,7 @@ test('K3 PKCE S256 handoff completes end-to-end against stub cloud server and re
     const validRes = await fetch(validCallbackUrl);
     assert.equal(validRes.status, 200);
     const validHtml = await validRes.text();
-    assert.match(validHtml, /Sign-in complete — you can close this tab and return to OpenDesign/);
+    assert.match(validHtml, /Sign-in complete — you can close this tab and return to LXZH Motion/);
     assert.equal(validHtml.includes('<script'), false);
     assert.equal(validHtml.includes(expectedCode), false);
     assert.equal(validHtml.includes(started.state), false);

@@ -15,6 +15,32 @@ Because the upstream `opendesign` model gateway (`OpenDesignModelGateway` in `sr
 
 `AGENTS.md` owns this requirement; `CLAUDE.md` links here. Apply it when designing, implementing, or reviewing model gateway, media generation, deployment, or Studio/MCP model-configuration changes.
 
+## Deployment topology and Desktop local Agent bridge
+
+This product uses a split **Desktop App (user computer) + Self-Hosted Backend** deployment architecture across development, staging, and production:
+
+```text
+User Computer
+  Desktop App (Electron)
+    ├─ Studio UI (reuses cloud Web SPA)
+    └─ Local Agent Runtime (`UniversalHostBridge` `localAgent` capability)
+         └─ Codex / Claude Code / WorkBuddy
+                    │
+                    │ MCP / HTTPS (per-turn scoped ephemeral PAT)
+                    ▼
+Self-Hosted Backend
+  Projects & Versions · Asset Library · Model Gateway (New API) · Render Jobs
+```
+
+Follow these boundaries whenever designing, implementing, or reviewing embedded Agent execution, Desktop capabilities, or deployment configuration:
+
+1. **Execute local CLIs on the user's computer inside the Desktop App.** The Electron main process hosts the local Agent runtime (`packages/local-agent-runner/`) behind the `UniversalHostBridge` `localAgent` capability. Every authenticated user (all OIDC and dev users, across development, staging, and production) runs their own locally installed Codex, Claude Code, or WorkBuddy CLI on their own machine—never on a shared multi-user backend server.
+2. **Keep the self-hosted backend stateless and CLI-free in production.** The backend exposes `/motion-api/agent-bridge/*` (`history`, `thread`, `turns/prepare`, `turns/complete`) to **all authenticated users** with normal project RBAC (`requireAuth` + `loadProjectOrThrow`), regardless of `NODE_ENV` or `LOCAL_AGENT_BRIDGE_ENABLED`. These endpoints assemble context prompts, persist project conversation history/thread IDs, issue short-lived non-admin user/workspace-scoped ephemeral MCP PATs, and immediately revoke those tokens on completion. Never require `LOCAL_AGENT_OPERATOR_OIDC_SUB` or enable server-side CLI spawning in production.
+3. **Share one pure-Node runner implementation.** Keep CLI adapters (`claude`, `codex`, `workbuddy`), WorkBuddy browser sign-in/auth storage, and the host runner in `packages/local-agent-runner/` with zero database, Hono, or Electron imports so `desktop/` bundles it directly and `src/services/local-agent/` reuses it for the non-production browser dev fallback (`LOCAL_AGENT_BRIDGE_ENABLED=true`). Keep `packages/local-agent-runner/**` and `shared/local-agent-chat.ts` in `.github/workflows/desktop-release.yml` `push.paths`.
+4. **Preserve Desktop IPC, origin, and process-lifecycle invariants.** All `localAgent` bridge invocations must pass `authorizePrivilegedIpcSender` and strict Zod schema validation (`shared/desktop-schemas.ts`). Validate that `mcp.mcpUrl` matches the active authorized Studio origin's `/mcp` endpoint, never log bearer tokens, stage image attachments in `0o600` temp directories cleaned up in `finally`, and abort active CLI subprocesses on app quit.
+
+`AGENTS.md` owns this requirement; `CLAUDE.md` links here. Apply it to all local Agent, Desktop bridge, and deployment architecture changes.
+
 ## Project editing
 
 Follow the [project editing contract](docs/product/edit-core.md) for changes to persisted edits. Hosted Studio runs edit-core locally and submits prepared changes through the ordered project queue. Keep subsequent edits responsive while earlier receipts are outstanding. Remote MCP can run the same edit-core in the cloud. Verify identical saved results and project undo behavior.

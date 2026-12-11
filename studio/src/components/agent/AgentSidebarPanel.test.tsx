@@ -515,4 +515,135 @@ describe('AgentSidebarPanel', () => {
     expect(inlineBubbleChip).not.toBeNull();
     expect(inlineBubbleChip!.textContent).toContain('@bg-music.mp3');
   });
+
+  it('restores in-flight activeRun progress and re-attaches live events after reload', async () => {
+    vi.spyOn(client, 'fetchLocalAgentStatus').mockResolvedValue({
+      enabled: true,
+      defaultProvider: 'workbuddy',
+      providers: [
+        {
+          id: 'workbuddy',
+          label: 'WorkBuddy',
+          bin: 'codebuddy',
+          installed: true,
+          authorization: 'connected',
+          models: [],
+        },
+      ],
+    });
+    vi.spyOn(client, 'fetchLocalAgentHistory').mockResolvedValue({
+      projectId: 'p1',
+      sessionId: 's1',
+      messages: [
+        { id: 'u1', role: 'user', content: 'Make SU7 promo', createdAt: '2026-12-10T08:00:00.000Z' },
+      ],
+      threads: {},
+      activeRun: {
+        runId: 'run-live-1',
+        provider: 'workbuddy',
+        startedAt: '2026-12-10T08:00:01.000Z',
+        text: 'Editing timeline',
+        thinking: 'Checking active project',
+        toolSteps: [
+          { callId: 'c1', name: 'openmotion_get_project', status: 'done', startedAt: 1, finishedAt: 2 },
+        ],
+      },
+    });
+
+    let emitEvent: ((ev: import('../../../../shared/local-agent-chat').AgentStreamEvent) => void) | null = null;
+    let resolveAttach!: (status: 'completed' | 'already_finished' | 'unsupported') => void;
+    vi.spyOn(client, 'attachDesktopLocalAgentRun').mockImplementation((_params, onEvent) => {
+      emitEvent = onEvent;
+      return new Promise((resolve) => {
+        resolveAttach = resolve;
+      });
+    });
+
+    const onRefreshProject = vi.fn();
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<AgentSidebarPanel projectId="p1" onRefreshProject={onRefreshProject} />);
+    });
+
+    // Restored snapshot is visible immediately while running
+    expect(host.textContent).toContain('Editing timeline');
+    expect(host.textContent).toContain('Stop');
+    expect(host.querySelector('.om-agent-send-btn')).toBeNull();
+
+    // Live events stream into the re-attached draft and trigger project refresh on completion
+    await act(async () => {
+      emitEvent?.({ type: 'text_delta', runId: 'run-live-1', delta: ' — v16 saved.' });
+      emitEvent?.({
+        type: 'run_completed',
+        runId: 'run-live-1',
+        messageId: 'm-live-1',
+        text: 'Editing timeline — v16 saved.',
+      });
+      resolveAttach('completed');
+    });
+
+    expect(host.textContent).toContain('Editing timeline — v16 saved.');
+    expect(host.querySelector('.om-agent-send-btn')).not.toBeNull();
+    expect(onRefreshProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh another project when a background turn finishes after switching projects', async () => {
+    vi.spyOn(client, 'fetchLocalAgentStatus').mockResolvedValue({
+      enabled: true,
+      defaultProvider: 'claude',
+      providers: [
+        { id: 'claude', label: 'Claude Code', bin: 'claude', installed: true, models: [] },
+      ],
+    });
+    vi.spyOn(client, 'fetchLocalAgentHistory').mockImplementation(async (pid) => ({
+      projectId: pid,
+      sessionId: `sess-${pid}`,
+      messages: [],
+      threads: {},
+      activeRun: null,
+    }));
+
+    let emitP1Event: ((ev: import('../../../../shared/local-agent-chat').AgentStreamEvent) => void) | null = null;
+    let finishP1Turn!: () => void;
+    vi.spyOn(client, 'streamLocalAgentTurn').mockImplementation(async (_pid, _req, onEvent) => {
+      emitP1Event = onEvent;
+      onEvent({ type: 'run_started', runId: 'run-p1', sessionId: 'sess-p1', provider: 'claude' });
+      onEvent({ type: 'tool_call', runId: 'run-p1', callId: 'c1', name: 'openmotion_edit_project' });
+      await new Promise<void>((resolve) => {
+        finishP1Turn = resolve;
+      });
+    });
+
+    const refreshP1 = vi.fn();
+    const refreshP2 = vi.fn();
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<AgentSidebarPanel projectId="p1" onRefreshProject={refreshP1} />);
+    });
+
+    const editor = host.querySelector<HTMLDivElement>('.om-agent-textarea')!;
+    await act(async () => {
+      editor.textContent = 'Edit project 1';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('.om-agent-send-btn')!.click();
+    });
+
+    // Switch to project p2 while p1 is still running
+    await act(async () => {
+      root!.render(<AgentSidebarPanel projectId="p2" onRefreshProject={refreshP2} />);
+    });
+
+    // Complete p1 in the background
+    await act(async () => {
+      emitP1Event?.({ type: 'tool_result', runId: 'run-p1', callId: 'c1', name: 'openmotion_edit_project', ok: true });
+      emitP1Event?.({ type: 'run_completed', runId: 'run-p1', messageId: 'm-p1', text: 'Done p1' });
+      finishP1Turn();
+    });
+
+    expect(refreshP1).not.toHaveBeenCalled();
+    expect(refreshP2).not.toHaveBeenCalled();
+  });
 });

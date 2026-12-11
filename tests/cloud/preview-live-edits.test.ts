@@ -6,7 +6,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { parseHTMLContent } from '@hyperframes/core/compiler/html-document';
 import { assembleBuiltinTemplate, BUILTIN_TEMPLATES } from '../../src/services/builtin-template-source.ts';
-import { buildSubCompositionHtmlInMemory, bundlePreviewInMemory } from '../../src/studio/engine/preview-bundler.ts';
+import {
+  buildSubCompositionHtmlInMemory,
+  bundlePreviewInMemory,
+  inheritWrapperTimingForMedia,
+} from '../../src/studio/engine/preview-bundler.ts';
 import { previewBehaviorDigest, verifiedPreviewLiveEdits } from '../../src/studio/engine/preview-live-edits.ts';
 import { InMemoryVirtualProject } from '../../src/studio/virtual-project-store.ts';
 import { injectStudioRenderParityIntoHydratedDir } from '../../src/workers/render-env.ts';
@@ -194,6 +198,72 @@ test('preview and hydrated render auto-inject GSAP core when authored scripts ca
     assert.ok(patched.includes('src=".om-vendor-gsap.min.js"'));
     const vendored = await readFile(path.join(tmpDir, '.om-vendor-gsap.min.js'), 'utf8');
     assert.ok(vendored.length > 1000);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('inherits wrapper clip data-start/data-duration onto untimed nested video/audio in preview and render parity', async () => {
+  const html = `<!doctype html><html><head><title>Nested Media Timing</title></head><body>
+    <div id="stage" data-composition-id="main" data-start="0" data-duration="20" data-width="1920" data-height="1080">
+      <div class="clip" data-hf-id="c05" data-start="5" data-duration="2">
+        <video data-hf-id="c05v" src="assets/shot.mp4" data-media-start="0.4" muted playsinline></video>
+      </div>
+      <div class="clip" data-hf-id="c08" data-start="9.4" data-duration="1.8">
+        <div class="plate"><video data-hf-id="c08v" src="assets/shot2.mp4" data-media-start="0.2" muted playsinline></video></div>
+      </div>
+      <div class="clip" data-hf-id="c10" data-start="12" data-duration="3">
+        <video data-hf-id="c10v" src="assets/explicit.mp4" data-start="12.5" data-duration="1.5" muted playsinline></video>
+      </div>
+      <audio data-hf-id="bgm" src="assets/bgm.wav"></audio>
+    </div>
+  </body></html>`;
+
+  const readAttrs = (docHtml: string, hfId: string) => {
+    const el = parseHTMLContent(docHtml).querySelector(`[data-hf-id="${hfId}"]`);
+    return {
+      start: el?.getAttribute('data-start') ?? null,
+      duration: el?.getAttribute('data-duration') ?? null,
+      autoStart: el?.hasAttribute('data-hf-auto-start') ?? false,
+    };
+  };
+
+  const normalized = inheritWrapperTimingForMedia(html);
+  assert.deepEqual(readAttrs(normalized, 'c05v'), { start: '5', duration: '2', autoStart: false });
+  assert.deepEqual(readAttrs(normalized, 'c08v'), { start: '9.4', duration: '1.8', autoStart: false });
+  assert.deepEqual(readAttrs(normalized, 'c10v'), { start: '12.5', duration: '1.5', autoStart: false });
+  // Direct child of [data-composition-id] root must NOT inherit root's data-start/data-duration.
+  assert.deepEqual(readAttrs(normalized, 'bgm'), { start: null, duration: null, autoStart: false });
+
+  const project = new InMemoryVirtualProject({
+    projectId: 'nested-media',
+    projectName: 'Nested Media',
+    revision: '1',
+    textContents: { 'index.html': html },
+    files: [
+      {
+        path: 'index.html',
+        blobScope: 'workspace',
+        sha256: createHash('sha256').update(html).digest('hex'),
+        isText: true,
+        mimeType: 'text/html',
+        sizeBytes: Buffer.byteLength(html),
+        updatedAt: new Date(0),
+      },
+    ],
+  });
+  const bundled = await bundlePreviewInMemory(project, { skipDeterministicFonts: true });
+  assert.ok(bundled);
+  assert.deepEqual(readAttrs(bundled, 'c08v'), { start: '9.4', duration: '1.8', autoStart: false });
+
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'om-media-timing-parity-'));
+  try {
+    const entryPath = path.join(tmpDir, 'index.html');
+    await writeFile(entryPath, html, 'utf8');
+    await injectStudioRenderParityIntoHydratedDir(tmpDir, 'index.html');
+    const patched = await readFile(entryPath, 'utf8');
+    assert.deepEqual(readAttrs(patched, 'c05v'), { start: '5', duration: '2', autoStart: false });
+    assert.deepEqual(readAttrs(patched, 'c08v'), { start: '9.4', duration: '1.8', autoStart: false });
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }

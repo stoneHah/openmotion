@@ -12,8 +12,10 @@ export interface DesignTokens {
 export { renderDesignTokens } from '../packages/design-system/generate.js';
 import { renderDesignTokens } from '../packages/design-system/generate.js';
 import { renderPageMetadata } from '../packages/design-system/metadata.js';
+import { generateBrandAssets } from './design-brand-assets.mjs';
 
 export async function designTokens(checkOnly = false) {
+  await generateBrandAssets(checkOnly);
   const tokens = JSON.parse(await readFile(new URL('tokens.json', directory), 'utf8'));
   for (const [file, css] of Object.entries(renderDesignTokens(tokens) as Record<string, string>)) {
     if (checkOnly) {

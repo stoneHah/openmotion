@@ -212,7 +212,10 @@ export async function buildDesktop(options = {}) {
   for (const htmlFile of ['splash.html', 'retry.html', 'env-switcher.html']) {
     const src = path.join(desktopDir, 'src', htmlFile);
     if (existsSync(src)) {
-      copyFileSync(src, path.join(distDir, htmlFile));
+      if (htmlFile === 'splash.html') {
+        const artwork = readFileSync(path.join(repoRoot, 'packages', 'design-system', 'brand', 'loading-wordmark.svg'));
+        writeFileSync(path.join(distDir, htmlFile), readFileSync(src, 'utf8').replace('__OPENMOTION_BRAND_WORDMARK_BASE64__', artwork.toString('base64')));
+      } else copyFileSync(src, path.join(distDir, htmlFile));
     }
   }
 

@@ -1,6 +1,10 @@
 import { app, type BrowserWindow, dialog, nativeTheme } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import type { LocalAtomsRuntime } from '../../packages/local-atoms/index.ts';
+import {
+  LocalAgentHostError,
+  type DesktopLocalAgentHost,
+} from '../../packages/local-agent-runner/index.ts';
 import type { SignedConfigManager } from '../../packages/signed-config/index.ts';
 import {
   HOST_CAPABILITIES,
@@ -22,6 +26,7 @@ import {
   type CapabilityRegistry,
   createAccountCapabilityModule,
   createDiagnosticsCapabilityModule,
+  createLocalAgentCapabilityModule,
   createPreferencesCapabilityModule,
   createUpdaterCapabilityModule,
   createWindowCapabilityModule,
@@ -45,6 +50,7 @@ export type RegisterDesktopCapabilitiesDeps = {
   desktopSentry: DesktopSentryReporter;
   desktopPrefs: DesktopPreferencesStore;
   atomsRuntime: LocalAtomsRuntime;
+  localAgentHost: DesktopLocalAgentHost;
   progressCoordinator: TaskProgressCoordinator;
   wakeLockManager: WakeLockManager;
   getMainWindow: () => BrowserWindow | null;
@@ -476,6 +482,62 @@ export function registerDesktopCapabilities(deps: RegisterDesktopCapabilitiesDep
           app.quit();
         });
         return hostOk({ relaunching: true });
+      },
+    }),
+  );
+
+  const mapLocalAgentError = (error: unknown) => {
+    if (error instanceof LocalAgentHostError) {
+      return hostErr(error.code, error.message);
+    }
+    return hostErr('INTERNAL_ERROR', error instanceof Error ? error.message : String(error));
+  };
+
+  registry.register(
+    createLocalAgentCapabilityModule({
+      getStatus: async ({ forceRefresh }) => {
+        try {
+          return hostOk(await deps.localAgentHost.getStatus({ forceRefresh }));
+        } catch (error) {
+          return mapLocalAgentError(error);
+        }
+      },
+      getActiveRun: ({ projectId }) => {
+        return hostOk({ activeRun: deps.localAgentHost.getActiveRun(projectId) });
+      },
+      startTurn: async params => {
+        try {
+          const result = deps.localAgentHost.startTurn(params, payload => {
+            registry.emit(HOST_CAPABILITIES.LOCAL_AGENT, 'event', payload);
+          });
+          return hostOk(result);
+        } catch (error) {
+          return mapLocalAgentError(error);
+        }
+      },
+      abortRun: ({ runId }) => {
+        return hostOk({ runId, aborted: deps.localAgentHost.abortRun(runId) });
+      },
+      getWorkBuddySignIn: () => {
+        try {
+          return hostOk(deps.localAgentHost.getWorkBuddySignIn());
+        } catch (error) {
+          return mapLocalAgentError(error);
+        }
+      },
+      startWorkBuddySignIn: async () => {
+        try {
+          return hostOk(await deps.localAgentHost.startWorkBuddySignIn());
+        } catch (error) {
+          return mapLocalAgentError(error);
+        }
+      },
+      cancelWorkBuddySignIn: async ({ id }) => {
+        try {
+          return hostOk(await deps.localAgentHost.cancelWorkBuddySignIn(id));
+        } catch (error) {
+          return mapLocalAgentError(error);
+        }
       },
     }),
   );

@@ -37,7 +37,37 @@ import {
 const MAX_STORED_MESSAGE_CHARS = 7800;
 const STATUS_CACHE_TTL_MS = 15_000;
 const MAX_STAGED_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_CLIENT_STAGED_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_CLIENT_STAGED_TOTAL_BYTES = 16 * 1024 * 1024;
 const STAGEABLE_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/i;
+
+export interface ClientPreparedAttachment {
+  readonly projectPath: string;
+  readonly mimeType: string;
+  readonly base64: string;
+}
+
+export interface ClientPreparedTurn {
+  readonly runId: string;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly provider: LocalAgentProviderId;
+  readonly prompt: string;
+  readonly cliSessionId?: string;
+  readonly mcp: LocalAgentMcpConnection;
+  readonly timeoutMs: number;
+  readonly attachments: readonly ClientPreparedAttachment[];
+}
+
+export interface ClientCompleteTurnInput {
+  readonly runId: string;
+  readonly provider: LocalAgentProviderId;
+  readonly status: 'completed' | 'aborted' | 'timed_out' | 'failed';
+  readonly text?: string;
+  readonly cliSessionId?: string;
+  readonly mcpToken?: string;
+  readonly timeoutMs?: number;
+}
 
 interface ActiveRun {
   readonly runId: string;
@@ -58,7 +88,7 @@ export interface LocalAgentRunnerDeps {
     | 'LOCAL_AGENT_OPERATOR_OIDC_SUB'
     | 'LOCAL_AGENT_DEFAULT_PROVIDER'
     | 'LOCAL_AGENT_TURN_TIMEOUT_MS'
-  >;
+  > & { readonly APP_PUBLIC_ORIGIN?: string };
   readonly db: Database;
   readonly workspace: Pick<WorkspaceService, 'listProjectConversation' | 'appendMessage'>;
   readonly files?: Pick<ProjectFilesService, 'readBinaryFile'>;
@@ -66,7 +96,14 @@ export interface LocalAgentRunnerDeps {
   readonly adapters?: readonly LocalAgentAdapter[];
   readonly resolveMcpConnection?: (
     auth: AuthContext,
+    options?: { projectId?: string },
   ) => Promise<{ connection: LocalAgentMcpConnection; cleanup?: () => Promise<void> }>;
+  readonly issueClientMcpConnection?: (
+    auth: AuthContext,
+    requestOrigin?: string,
+    options?: { projectId?: string },
+  ) => Promise<LocalAgentMcpConnection>;
+  readonly revokeClientMcpToken?: (auth: AuthContext, token: string) => Promise<void>;
   readonly inspectMediaCapabilities?: (auth: AuthContext) => Promise<EmbeddedMediaCapabilities | undefined>;
 }
 
@@ -181,10 +218,26 @@ export class LocalAgentRunnerService {
 
   async getProjectHistory(auth: AuthContext, projectId: string): Promise<LocalAgentProjectHistory> {
     this.assertOperator(auth);
+    return this.loadProjectHistoryInternal(auth, projectId, true);
+  }
+
+  /**
+   * Client-hosted Desktop App history read. Available to all authenticated users
+   * across development, staging, and production without server-side CLI execution.
+   */
+  async getClientProjectHistory(auth: AuthContext, projectId: string): Promise<LocalAgentProjectHistory> {
+    return this.loadProjectHistoryInternal(auth, projectId, false);
+  }
+
+  private async loadProjectHistoryInternal(
+    auth: AuthContext,
+    projectId: string,
+    includeServerActiveRun: boolean,
+  ): Promise<LocalAgentProjectHistory> {
     const project = await loadProjectOrThrow(this.deps.db, auth.workspaceId, projectId, { auth });
     const conv = await this.workspaceConversation(auth, projectId);
     const threads = readThreadsFromSourceMeta(project.sourceMeta);
-    const active = this.activeByProject.get(project.id);
+    const active = includeServerActiveRun ? this.activeByProject.get(project.id) : undefined;
 
     const messages: LocalAgentChatMessage[] = conv.messages.map((m) => ({
       id: m.id,
@@ -239,6 +292,23 @@ export class LocalAgentRunnerService {
     provider?: LocalAgentProviderId,
   ): Promise<{ projectId: string; threads: Partial<Record<LocalAgentProviderId, string>> }> {
     this.assertOperator(auth);
+    return this.resetProjectThreadInternal(auth, projectId, provider);
+  }
+
+  /** Client-hosted Desktop App thread reset. Available to all authenticated project writers. */
+  async resetClientProjectThread(
+    auth: AuthContext,
+    projectId: string,
+    provider?: LocalAgentProviderId,
+  ): Promise<{ projectId: string; threads: Partial<Record<LocalAgentProviderId, string>> }> {
+    return this.resetProjectThreadInternal(auth, projectId, provider);
+  }
+
+  private async resetProjectThreadInternal(
+    auth: AuthContext,
+    projectId: string,
+    provider?: LocalAgentProviderId,
+  ): Promise<{ projectId: string; threads: Partial<Record<LocalAgentProviderId, string>> }> {
     const project = await loadProjectOrThrow(this.deps.db, auth.workspaceId, projectId, { auth });
     const currentMeta =
       project.sourceMeta && typeof project.sourceMeta === 'object' ? { ...project.sourceMeta } : {};
@@ -256,6 +326,230 @@ export class LocalAgentRunnerService {
       .where(and(eq(projects.workspaceId, auth.workspaceId), eq(projects.id, project.id)));
 
     return { projectId: project.id, threads: nextThreads };
+  }
+
+  private resolveClientMcpBaseOrigin(requestOrigin?: string): string {
+    const fallbackOrigin = this.deps.config.APP_PUBLIC_ORIGIN?.trim() || `http://127.0.0.1:${this.deps.config.PORT}`;
+    if (!requestOrigin?.trim()) return fallbackOrigin;
+    try {
+      const configured = new URL(fallbackOrigin);
+      const requested = new URL(requestOrigin.trim());
+      if (requested.origin === configured.origin) return requested.origin;
+      const isLoopback = (host: string) => host === '127.0.0.1' || host === 'localhost';
+      if (
+        requested.protocol === configured.protocol &&
+        requested.port === configured.port &&
+        isLoopback(requested.hostname) &&
+        isLoopback(configured.hostname)
+      ) {
+        return requested.origin;
+      }
+    } catch {
+      // fall through to configured public origin
+    }
+    return fallbackOrigin;
+  }
+
+  private async resolveClientMcp(
+    auth: AuthContext,
+    projectId: string,
+    requestOrigin?: string,
+  ): Promise<LocalAgentMcpConnection> {
+    if (this.deps.issueClientMcpConnection) {
+      return this.deps.issueClientMcpConnection(auth, requestOrigin, { projectId });
+    }
+    if (this.deps.config.AUTH_MODE === 'dev') {
+      const origin = this.resolveClientMcpBaseOrigin(requestOrigin);
+      return {
+        mcpUrl: new URL('/mcp', origin).href,
+        bearerToken: this.deps.config.DEV_PAT,
+      };
+    }
+    if (this.deps.resolveMcpConnection) {
+      const resolved = await this.deps.resolveMcpConnection(auth, { projectId });
+      const origin = this.resolveClientMcpBaseOrigin(requestOrigin);
+      return {
+        mcpUrl: new URL('/mcp', origin).href,
+        bearerToken: resolved.connection.bearerToken,
+      };
+    }
+    throw new CloudError(
+      'FORBIDDEN',
+      'Client Agent bridge requires AUTH_MODE=dev or a configured MCP token issuer.',
+      { status: 403, applied: false },
+    );
+  }
+
+  /**
+   * Prepares a turn to execute on the user's computer inside the Desktop App.
+   * Persists the user message, assembles the context prompt, loads stageable
+   * image attachments, and issues a short-lived non-admin user/workspace-scoped
+   * MCP credential for any authenticated OIDC or dev user in any environment.
+   */
+  async prepareClientTurn(
+    auth: AuthContext,
+    projectId: string,
+    request: LocalAgentTurnRequest,
+    options?: { requestOrigin?: string },
+  ): Promise<ClientPreparedTurn> {
+    if (!LOCAL_AGENT_PROVIDERS.includes(request.provider)) {
+      throw new CloudError('INVALID_ARGUMENT', `Unsupported local agent provider: ${String(request.provider)}`, {
+        status: 400,
+        applied: false,
+      });
+    }
+
+    const cleanPrompt = request.prompt.trim();
+    if (!cleanPrompt) {
+      throw new CloudError('INVALID_ARGUMENT', 'Prompt cannot be empty.', { status: 400, applied: false });
+    }
+
+    const project = await loadProjectOrThrow(this.deps.db, auth.workspaceId, projectId, { auth });
+    const threads = readThreadsFromSourceMeta(project.sourceMeta);
+    const existingCliSessionId = threads[request.provider];
+    const mode: AgentWorkflowMode = request.mode ?? 'auto';
+
+    const attachments: ClientPreparedAttachment[] = [];
+    if (this.deps.files && request.attachmentPaths && request.attachmentPaths.length > 0) {
+      let totalBytes = 0;
+      for (const projectPath of request.attachmentPaths.slice(0, 8)) {
+        if (!STAGEABLE_IMAGE_EXT.test(projectPath)) continue;
+        try {
+          const loaded = await this.deps.files.readBinaryFile(
+            auth,
+            project.id,
+            projectPath,
+            MAX_CLIENT_STAGED_IMAGE_BYTES,
+          );
+          if (!loaded || loaded.buffer.length === 0) continue;
+          if (totalBytes + loaded.buffer.length > MAX_CLIENT_STAGED_TOTAL_BYTES) break;
+          totalBytes += loaded.buffer.length;
+          attachments.push({
+            projectPath,
+            mimeType: loaded.file.mimeType || 'image/png',
+            base64: loaded.buffer.toString('base64'),
+          });
+        } catch (err) {
+          this.deps.logger?.warn('Failed to load attachment for desktop local agent turn', {
+            projectId: project.id,
+            projectPath,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    await this.deps.workspace.appendMessage(auth, project.sessionId, {
+      role: 'user',
+      content: clampStoredMessage(cleanPrompt),
+    });
+
+    const mcp = await this.resolveClientMcp(auth, project.id, options?.requestOrigin);
+
+    let mediaCapabilities: EmbeddedMediaCapabilities | undefined;
+    if (!existingCliSessionId && this.deps.inspectMediaCapabilities) {
+      try {
+        mediaCapabilities = await this.deps.inspectMediaCapabilities(auth);
+      } catch (err) {
+        this.deps.logger?.warn('Failed to inspect media capabilities for desktop local agent prompt', {
+          projectId: project.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    const fullPrompt = buildEmbeddedAgentPrompt({
+      projectId: project.id,
+      projectTitle: project.title,
+      mode,
+      isFirstTurnInThread: !existingCliSessionId,
+      editorContext: request.editorContext,
+      mediaCapabilities,
+      userPrompt: cleanPrompt,
+    });
+
+    return {
+      runId: randomUUID(),
+      projectId: project.id,
+      sessionId: project.sessionId,
+      provider: request.provider,
+      prompt: fullPrompt,
+      ...(existingCliSessionId ? { cliSessionId: existingCliSessionId } : {}),
+      mcp,
+      timeoutMs: this.deps.config.LOCAL_AGENT_TURN_TIMEOUT_MS,
+      attachments,
+    };
+  }
+
+  /**
+   * Finalizes a Desktop App local Agent turn: immediately revokes its ephemeral
+   * MCP credential, persists any updated CLI thread ID, and stores the assistant
+   * message in project conversation history.
+   */
+  async completeClientTurn(
+    auth: AuthContext,
+    projectId: string,
+    input: ClientCompleteTurnInput,
+  ): Promise<{ runId: string; projectId: string; messageId?: string; cliSessionId?: string }> {
+    try {
+      const project = await loadProjectOrThrow(this.deps.db, auth.workspaceId, projectId, { auth });
+      const existingThreads = readThreadsFromSourceMeta(project.sourceMeta);
+      const existingCliSessionId = existingThreads[input.provider];
+      const nextCliSessionId = input.cliSessionId?.trim() || existingCliSessionId;
+
+      if (nextCliSessionId && nextCliSessionId !== existingCliSessionId) {
+        await this.persistThreadId(auth, project.id, input.provider, nextCliSessionId).catch((err) => {
+          this.deps.logger?.warn('Failed to persist desktop local agent thread id', {
+            projectId: project.id,
+            provider: input.provider,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+
+      const rawText = typeof input.text === 'string' ? input.text : '';
+      let messageId: string | undefined;
+
+      if (input.status === 'timed_out') {
+        const timeoutMs =
+          typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+            ? input.timeoutMs
+            : this.deps.config.LOCAL_AGENT_TURN_TIMEOUT_MS;
+        const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
+        if (rawText.trim()) {
+          const saved = await this.deps.workspace.appendMessage(auth, project.sessionId, {
+            role: 'assistant',
+            content: clampStoredMessage(`${rawText.trim()}\n\n[Timed out after ${minutes} min]`),
+          });
+          messageId = saved.message.id;
+        }
+      } else if (input.status === 'aborted') {
+        if (rawText.trim()) {
+          const saved = await this.deps.workspace.appendMessage(auth, project.sessionId, {
+            role: 'assistant',
+            content: clampStoredMessage(`${rawText.trim()}\n\n[Stopped]`),
+          });
+          messageId = saved.message.id;
+        }
+      } else if (input.status === 'completed') {
+        const saved = await this.deps.workspace.appendMessage(auth, project.sessionId, {
+          role: 'assistant',
+          content: clampStoredMessage(rawText),
+        });
+        messageId = saved.message.id;
+      }
+
+      return {
+        runId: input.runId,
+        projectId: project.id,
+        ...(messageId ? { messageId } : {}),
+        ...(nextCliSessionId ? { cliSessionId: nextCliSessionId } : {}),
+      };
+    } finally {
+      if (input.mcpToken && this.deps.revokeClientMcpToken) {
+        await this.deps.revokeClientMcpToken(auth, input.mcpToken).catch(() => {});
+      }
+    }
   }
 
   abortRun(auth: AuthContext, runId: string): boolean {
@@ -277,12 +571,12 @@ export class LocalAgentRunnerService {
     }
   }
 
-  private async resolveMcp(auth: AuthContext): Promise<{
+  private async resolveMcp(auth: AuthContext, projectId: string): Promise<{
     connection: LocalAgentMcpConnection;
     cleanup?: () => Promise<void>;
   }> {
     if (this.deps.resolveMcpConnection) {
-      return this.deps.resolveMcpConnection(auth);
+      return this.deps.resolveMcpConnection(auth, { projectId });
     }
     if (this.deps.config.AUTH_MODE === 'dev') {
       return {
@@ -402,7 +696,7 @@ export class LocalAgentRunnerService {
         content: clampStoredMessage(cleanPrompt),
       });
 
-      const resolvedMcp = await this.resolveMcp(auth);
+      const resolvedMcp = await this.resolveMcp(auth, project.id);
       mcpCleanup = resolvedMcp.cleanup;
 
       const cwd = path.join(os.tmpdir(), 'openmotion-local-agent-cwd', project.id);

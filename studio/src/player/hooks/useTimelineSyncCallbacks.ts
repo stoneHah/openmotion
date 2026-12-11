@@ -283,7 +283,7 @@ export function useTimelineSyncCallbacks({
         liveTime.notify(startTime);
         if (!hasPendingHistoryTimeline(iframeRef.current)) syncAdapterDuration(adapter, setDuration);
         setCurrentTime(startTime);
-        if (!isRefreshingRef.current) {
+        if (!isRefreshingRef.current || !usePlayerStore.getState().timelineReady) {
           // Enables Play from actual play-readiness, not just a known duration —
           // a click before this resolves used to start the timeline with media,
           // images or fonts still loading and never recover.

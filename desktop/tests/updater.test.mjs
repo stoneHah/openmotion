@@ -363,10 +363,10 @@ test('desktop/electron-builder.yml defines thin-shell packaging, openmotion prot
   assert.match(builderYml, /^appId:\s*io\.nexu\.openmotion\.desktop$/m);
   assert.match(builderYml, /^productName:\s*OpenDesign$/m);
 
-  // Thin shell: no bundled app-server; mac extraResources is strictly limited to compiled Assets.car icon catalog.
+  // The transparent ICNS must not be overridden by a stale Icon Composer catalog.
   assert.equal(builderYml.includes('app-server'), false);
-  assert.match(builderYml, /CFBundleIconName:\s*AppIcon/);
-  assert.match(builderYml, /-\s*Assets\.car\b/);
+  assert.match(builderYml, /icon:\s*build\/icon\.icns/);
+  assert.doesNotMatch(builderYml, /CFBundleIconName|Assets\.car/);
   assert.match(builderYml, /afterPack:\s*scripts\/after-pack\.cjs/);
 
   // Protocol registration for openmotion://.

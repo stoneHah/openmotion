@@ -30,6 +30,7 @@ export async function createEphemeralPat(
   cache: AuthKeyValueCache,
   auth: AuthContext,
   lifetimeMs: number,
+  options?: { embeddedProjectId?: string },
 ): Promise<{ token: string; expiresAt: Date; cleanup: () => Promise<void> }> {
   if (!Number.isInteger(lifetimeMs) || lifetimeMs < 1 || lifetimeMs > 1_860_000) {
     throw new CloudError('INVALID_ARGUMENT', 'Invalid temporary Agent credential lifetime', { status: 400 });
@@ -38,15 +39,33 @@ export async function createEphemeralPat(
   const token = `${tokenPrefix}_${randomBase64Url(36)}`;
   const tokenHash = sha256Hex(token);
   const expiresAt = new Date(Date.now() + lifetimeMs);
+  const embeddedProjectId = options?.embeddedProjectId?.trim() || undefined;
   const record: PatRecord = {
     id: randomUUID(), workspaceId: auth.workspaceId, userId: auth.userId,
     name: 'Local Agent turn', tokenPrefix, tokenHash,
     scopes: intersectScopesWithRole(DEFAULT_PAT_SCOPES, auth.role).filter(scope => auth.scopes.includes(scope)),
+    ...(embeddedProjectId ? { embeddedProjectId } : {}),
     expiresAt, lastUsedAt: null, revokedAt: null, createdAt: new Date(),
   };
   const key = `${EPHEMERAL_PAT_PREFIX}${tokenHash}`;
   await cache.set(key, JSON.stringify(record), Math.ceil(lifetimeMs / 1000));
   return { token, expiresAt, cleanup: () => cache.del(key) };
+}
+
+/** Revokes an ephemeral Agent turn PAT if it belongs to the authenticated caller. */
+export async function revokeEphemeralPat(
+  cache: AuthKeyValueCache | undefined,
+  auth: AuthContext,
+  token: string,
+): Promise<boolean> {
+  if (!cache || !isPatToken(token)) return false;
+  const hash = sha256Hex(token);
+  const existing = await readEphemeralPat(cache, hash);
+  if (!existing || existing.workspaceId !== auth.workspaceId || existing.userId !== auth.userId) {
+    return false;
+  }
+  await cache.del(`${EPHEMERAL_PAT_PREFIX}${hash}`);
+  return true;
 }
 
 async function readEphemeralPat(cache: AuthKeyValueCache | undefined, hash: string): Promise<PatRecord | null> {
@@ -58,7 +77,9 @@ async function readEphemeralPat(cache: AuthKeyValueCache | undefined, hash: stri
     if (row.tokenHash !== hash || !row.userId || !row.workspaceId || !row.id ||
       !Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now() ||
       row.revokedAt || !Array.isArray(row.scopes) ||
-      row.scopes.some(scope => !isValidPatScope(scope) || scope === 'workspace:admin')) return null;
+      row.scopes.some(scope => !isValidPatScope(scope) || scope === 'workspace:admin') ||
+      (row.embeddedProjectId !== undefined && row.embeddedProjectId !== null &&
+        (typeof row.embeddedProjectId !== 'string' || !row.embeddedProjectId.trim()))) return null;
     return { ...row, expiresAt, createdAt: new Date(row.createdAt) };
   } catch {
     return null;
@@ -241,6 +262,7 @@ export async function verifyPat(
     authUserId: membership.user.oidcSub,
     appUserId: membership.user.appUserId ?? null,
     tokenId: row.id,
+    ...(row.embeddedProjectId ? { embeddedProjectId: row.embeddedProjectId } : {}),
     email: membership.user.email,
     displayName: membership.user.displayName,
     avatarUrl: membership.user.avatarUrl,

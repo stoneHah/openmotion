@@ -9,10 +9,12 @@ on:
     paths:
       - 'desktop/**'
       - 'shared/desktop-*.ts'
+      - 'shared/local-agent-chat.ts'
       - 'shared/platform-host.ts'
       - 'shared/signed-config.ts'
       - 'shared/engine-command-contract.ts'
       - 'packages/design-system/brand/**'
+      - 'packages/local-agent-runner/**'
       - 'packages/local-atoms/**'
       - 'packages/observability/**'
       - 'packages/signed-config/**'

@@ -163,6 +163,7 @@ export interface PatRecord {
   tokenPrefix: string;
   tokenHash: string;
   scopes: PatScope[];
+  embeddedProjectId?: string | null;
   expiresAt: Date | null;
   lastUsedAt: Date | null;
   revokedAt: Date | null;

@@ -74,6 +74,7 @@ import {
   createAuthRoutes,
   createDevTenantProvisioner,
   createEphemeralPat,
+  revokeEphemeralPat,
   createPgAuthStore,
   createRedisAuthCache,
   getAuthContext,
@@ -133,7 +134,7 @@ import { createAssetRoutes } from '../routes/assets.ts';
 import { createCatalogRoutes } from '../routes/catalog.ts';
 import { createExportRoutes } from '../routes/exports.ts';
 import { createGameCatalogRoutes } from '../routes/games.ts';
-import { createLocalAgentRoutes } from '../routes/local-agent.ts';
+import { createAgentBridgeRoutes, createLocalAgentRoutes } from '../routes/local-agent.ts';
 import { createModelRoutes, type MediaJobPort } from '../routes/models.ts';
 import { createOnboardingRoutes } from '../routes/onboarding.ts';
 import { renderCloudInstallGuide } from '../services/cloud-onboarding.ts';
@@ -2447,13 +2448,53 @@ export function createApiApp(deps: CreateApiAppDeps): {
       workspace,
       files,
       logger,
-      resolveMcpConnection: config.AUTH_MODE === 'oidc' ? async auth => {
-        const credential = await createEphemeralPat(authCache, auth, config.LOCAL_AGENT_TURN_TIMEOUT_MS + 60_000);
+      resolveMcpConnection: async (auth, options) => {
+        const credential = await createEphemeralPat(
+          authCache,
+          auth,
+          Math.min(config.LOCAL_AGENT_TURN_TIMEOUT_MS + 60_000, 1_860_000),
+          { embeddedProjectId: options?.projectId },
+        );
         return {
           connection: { mcpUrl: `http://127.0.0.1:${config.PORT}/mcp`, bearerToken: credential.token },
           cleanup: credential.cleanup,
         };
-      } : undefined,
+      },
+      issueClientMcpConnection: async (auth, requestOrigin, options) => {
+        const credential = await createEphemeralPat(
+          authCache,
+          auth,
+          Math.min(config.LOCAL_AGENT_TURN_TIMEOUT_MS + 60_000, 1_860_000),
+          { embeddedProjectId: options?.projectId },
+        );
+        const configuredOrigin = config.APP_PUBLIC_ORIGIN?.trim() || `http://127.0.0.1:${config.PORT}`;
+        let baseOrigin = configuredOrigin;
+        if (requestOrigin?.trim()) {
+          try {
+            const configured = new URL(configuredOrigin);
+            const requested = new URL(requestOrigin.trim());
+            const isLoopback = (host: string) => host === '127.0.0.1' || host === 'localhost';
+            if (
+              requested.origin === configured.origin ||
+              (requested.protocol === configured.protocol &&
+                requested.port === configured.port &&
+                isLoopback(requested.hostname) &&
+                isLoopback(configured.hostname))
+            ) {
+              baseOrigin = requested.origin;
+            }
+          } catch {
+            // keep configured origin
+          }
+        }
+        return {
+          mcpUrl: new URL('/mcp', baseOrigin).href,
+          bearerToken: credential.token,
+        };
+      },
+      revokeClientMcpToken: async (auth, token) => {
+        await revokeEphemeralPat(authCache, auth, token);
+      },
       inspectMediaCapabilities: async auth => {
         const models = await gateway.listMediaModels(gatewayCallContextFromAuth(auth));
         const audioMusic = models.some(model => model.modality === 'audio' && model.mode === 'text-to-audio');
@@ -3325,6 +3366,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
   });
   app.use('/motion-api/account/*', authWithWelcome);
   app.use('/motion-api/local-agent/*', authWithWelcome);
+  app.use('/motion-api/agent-bridge/*', authWithWelcome);
 
   app.route(
     '/',
@@ -3362,6 +3404,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
     }),
   );
   app.route('/motion-api/local-agent', createLocalAgentRoutes({ runner: localAgentRunner }));
+  app.route('/motion-api/agent-bridge', createAgentBridgeRoutes({ runner: localAgentRunner }));
 
   // -------------------------------------------------------------------------
   // 8. Explicit P2 Deferred Routes (`501 FEATURE_DEFERRED_P2`)

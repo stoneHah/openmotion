@@ -72,6 +72,7 @@ export interface AuthContext {
   readonly effectiveWriteAccess?: EffectiveWriteAccess;
   readonly sessionId?: string;
   readonly tokenId?: string;
+  readonly embeddedProjectId?: string;
   readonly email?: string | null;
   readonly displayName?: string;
   readonly avatarUrl?: string | null;

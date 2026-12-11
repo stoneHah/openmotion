@@ -39,6 +39,8 @@ export const workflowRegistry = {
     status: 'ready',
     sections: {
       start: 'skills/openmotion-director/SKILL.md',
+      scriptwriting: 'skills/openmotion-director/references/scriptwriting.md',
+      framing: 'skills/openmotion-director/references/framing-and-pacing.md',
       actions: 'skills/openmotion-director/references/action-script.md',
       craft: 'skills/openmotion-director/references/motion-craft.md',
       phrases: 'skills/openmotion-director/references/motion-phrases.md',

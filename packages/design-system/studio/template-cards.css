@@ -17,8 +17,7 @@
   content: "";
   width: var(--motion-space-40);
   height: var(--motion-space-40);
-  background: currentColor;
-  mask: url("../brand/loading-mark.svg") center / contain no-repeat;
+  background: url("../brand/loading-mark.svg") center / contain no-repeat;
 }
 .om-cover-placeholder--fill { position: absolute; inset: 0; }
 .om-gallery-poster img { display: block; width: 100%; height: 100%; object-fit: cover; }

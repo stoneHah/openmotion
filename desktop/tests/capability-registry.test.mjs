@@ -4,15 +4,21 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_STUDIO_URLS } from '../../shared/desktop-builtin-rules.ts';
-import { HOST_CAPABILITIES, hostOk } from '../../shared/desktop-contract.ts';
+import { HOST_CAPABILITIES, hostErr, hostOk } from '../../shared/desktop-contract.ts';
+import {
+  DesktopLocalAgentHost,
+  LocalAgentHostError,
+} from '../../packages/local-agent-runner/index.ts';
 import {
   CapabilityRegistry,
   createAccountCapabilityModule,
   createDiagnosticsCapabilityModule,
+  createLocalAgentCapabilityModule,
   createPreferencesCapabilityModule,
   createUpdaterCapabilityModule,
   createWebContentsEventSink,
   createWindowCapabilityModule,
+  isAllowedLocalAgentMcpUrl,
 } from '../src/capability-registry.ts';
 import {
   authorizePrivilegedIpcSender,
@@ -658,6 +664,18 @@ test('shell capabilities expose one canonical name per method and event', () => 
       methods: ['getAll', 'set', 'reset', 'pickDownloadDir', 'relaunch'],
       events: ['changed'],
     },
+    localAgent: {
+      methods: [
+        'getStatus',
+        'getActiveRun',
+        'startTurn',
+        'abortRun',
+        'getWorkBuddySignIn',
+        'startWorkBuddySignIn',
+        'cancelWorkBuddySignIn',
+      ],
+      events: ['event'],
+    },
   };
 
   const modules = [
@@ -666,6 +684,7 @@ test('shell capabilities expose one canonical name per method and event', () => 
     createDiagnosticsCapabilityModule({}),
     createAccountCapabilityModule({}),
     createPreferencesCapabilityModule({}),
+    createLocalAgentCapabilityModule({}),
   ];
   const actual = Object.fromEntries(
     modules.map(mod => [mod.name, { methods: Object.keys(mod.methods), events: [...(mod.events ?? [])] }]),
@@ -683,6 +702,7 @@ test('the shell only emits events that the capability declares', () => {
       createDiagnosticsCapabilityModule({}),
       createAccountCapabilityModule({}),
       createPreferencesCapabilityModule({}),
+      createLocalAgentCapabilityModule({}),
     ].map(mod => [mod.name, new Set(mod.events ?? [])]),
   );
   const srcDir = path.join(desktopRoot, 'src');
@@ -707,4 +727,238 @@ test('the shell only emits events that the capability declares', () => {
   assert.ok(emitted.length >= 10, 'expected to find the shell emit sites');
   const undeclared = emitted.filter(item => !declared.get(item.capability)?.has(item.event));
   assert.deepEqual(undeclared, []);
+});
+
+test('isAllowedLocalAgentMcpUrl pins MCP endpoints strictly to the active Studio origin /mcp path', () => {
+  assert.equal(
+    isAllowedLocalAgentMcpUrl('https://studio.example.com/mcp', 'https://studio.example.com'),
+    true,
+  );
+  assert.equal(
+    isAllowedLocalAgentMcpUrl('http://127.0.0.1:4173/mcp', 'http://127.0.0.1:4173'),
+    true,
+  );
+  assert.equal(
+    isAllowedLocalAgentMcpUrl('http://127.0.0.1:4173/mcp', 'http://localhost:4173'),
+    true,
+  );
+  assert.equal(
+    isAllowedLocalAgentMcpUrl('http://localhost:4173/mcp', 'http://127.0.0.1:4173'),
+    true,
+  );
+
+  for (const [mcpUrl, origin] of [
+    ['https://evil.example.com/mcp', 'https://studio.example.com'],
+    ['https://studio.example.com/mcp/extra', 'https://studio.example.com'],
+    ['https://studio.example.com/mcp?foo=bar', 'https://studio.example.com'],
+    ['https://user:pass@studio.example.com/mcp', 'https://studio.example.com'],
+    ['http://studio.example.com/mcp', 'http://studio.example.com'],
+    ['http://127.0.0.1:9999/mcp', 'http://127.0.0.1:4173'],
+    ['https://studio.example.com/mcp', undefined],
+  ]) {
+    assert.equal(
+      isAllowedLocalAgentMcpUrl(mcpUrl, origin),
+      false,
+      `Expected rejection for mcpUrl=${mcpUrl} origin=${String(origin)}`,
+    );
+  }
+});
+
+test('localAgent desktop capability runs local CLI adapter, streams events, stages attachments, enforces origin pinning and supports abort', async () => {
+  const emitted = [];
+  let releaseSecondTurn;
+  let capturedAttachmentCount = 0;
+  let capturedMcpUrl = '';
+
+  const stubAdapter = {
+    id: 'claude',
+    label: 'Claude Code',
+    bin: 'claude',
+    async detect() {
+      return {
+        id: 'claude',
+        label: 'Claude Code',
+        bin: 'claude',
+        installed: true,
+        version: '2.0.0',
+        models: [{ id: 'sonnet', label: 'Sonnet' }],
+      };
+    },
+    async runTurn(input) {
+      capturedAttachmentCount = input.imageFiles?.length ?? 0;
+      capturedMcpUrl = input.mcp.mcpUrl;
+      input.onEvent({ type: 'thinking_delta', runId: input.runId, delta: 'Inspecting active project...' });
+      input.onEvent({
+        type: 'tool_call',
+        runId: input.runId,
+        callId: 'call-1',
+        name: 'openmotion_get_project',
+        inputPreview: '{"projectId":"proj-2"}',
+      });
+      input.onEvent({ type: 'text_delta', runId: input.runId, delta: 'Working on it...' });
+      if (input.prompt.includes('WAIT')) {
+        if (!input.signal.aborted) {
+          await new Promise(resolve => {
+            releaseSecondTurn = resolve;
+            input.signal.addEventListener('abort', () => resolve(undefined), { once: true });
+          });
+        }
+        return { text: '', thinking: '', cliSessionId: 'cli-aborted', aborted: input.signal.aborted };
+      }
+      return { text: 'All done!', thinking: '', cliSessionId: 'cli-desktop-1', aborted: false };
+    },
+  };
+
+  const host = new DesktopLocalAgentHost({ adapters: [stubAdapter] });
+  const registry = new CapabilityRegistry({
+    sinks: [msg => emitted.push(msg)],
+  });
+
+  registry.register(
+    createLocalAgentCapabilityModule({
+      getStatus: async ({ forceRefresh }) => hostOk(await host.getStatus({ forceRefresh })),
+      getActiveRun: ({ projectId }) => hostOk({ activeRun: host.getActiveRun(projectId) }),
+      startTurn: async params => {
+        try {
+          return hostOk(
+            host.startTurn(params, payload => {
+              registry.emit(HOST_CAPABILITIES.LOCAL_AGENT, 'event', payload);
+            }),
+          );
+        } catch (error) {
+          if (error instanceof LocalAgentHostError) return hostErr(error.code, error.message);
+          throw error;
+        }
+      },
+      abortRun: ({ runId }) => hostOk({ runId, aborted: host.abortRun(runId) }),
+      getWorkBuddySignIn: () => hostOk(host.getWorkBuddySignIn()),
+    }),
+  );
+
+  const statusRes = await registry.invoke(HOST_CAPABILITIES.LOCAL_AGENT, 'getStatus', {
+    forceRefresh: true,
+  });
+  assert.equal(statusRes.ok, true);
+  assert.equal(statusRes.data.enabled, true);
+  assert.equal(statusRes.data.defaultProvider, 'claude');
+
+  // Reject cross-origin MCP URL
+  const denied = await registry.invoke(
+    HOST_CAPABILITIES.LOCAL_AGENT,
+    'startTurn',
+    {
+      runId: 'run-denied',
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      provider: 'claude',
+      prompt: 'Hello',
+      mcp: { mcpUrl: 'https://evil.example.com/mcp', bearerToken: 'om_pat_12345678_secret' },
+    },
+    { origin: 'https://studio.example.com' },
+  );
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.code, 'ORIGIN_DENIED');
+
+  // Run valid turn with attachment
+  const startRes = await registry.invoke(
+    HOST_CAPABILITIES.LOCAL_AGENT,
+    'startTurn',
+    {
+      runId: 'run-ok',
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      provider: 'claude',
+      prompt: 'Update hero title',
+      mcp: { mcpUrl: 'http://127.0.0.1:4173/mcp', bearerToken: 'om_pat_12345678_secret' },
+      attachments: [
+        {
+          projectPath: 'assets/hero.png',
+          mimeType: 'image/png',
+          base64: Buffer.from([137, 80, 78, 71]).toString('base64'),
+        },
+      ],
+    },
+    { origin: 'http://localhost:4173' },
+  );
+  assert.equal(startRes.ok, true);
+  assert.deepEqual(startRes.data, { runId: 'run-ok', started: true });
+
+  // Wait for completion event
+  for (let i = 0; i < 40; i++) {
+    if (emitted.some(msg => msg.payload?.runId === 'run-ok' && msg.payload?.outcome)) break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  const finished = emitted.find(msg => msg.payload?.runId === 'run-ok' && msg.payload?.outcome);
+  assert.ok(finished, 'expected terminal outcome event');
+  assert.equal(finished.payload.outcome.status, 'completed');
+  assert.equal(finished.payload.outcome.text, 'All done!');
+  assert.equal(finished.payload.outcome.cliSessionId, 'cli-desktop-1');
+  assert.equal(capturedAttachmentCount, 1);
+  assert.equal(capturedMcpUrl, 'http://127.0.0.1:4173/mcp');
+  assert.ok(emitted.some(msg => msg.payload?.event?.type === 'run_started'));
+  assert.ok(emitted.some(msg => msg.payload?.event?.type === 'text_delta'));
+
+  // Concurrent run conflict + abort
+  const waitRun = await registry.invoke(
+    HOST_CAPABILITIES.LOCAL_AGENT,
+    'startTurn',
+    {
+      runId: 'run-wait',
+      projectId: 'proj-2',
+      sessionId: 'sess-2',
+      provider: 'claude',
+      prompt: 'WAIT forever',
+      mcp: { mcpUrl: 'http://127.0.0.1:4173/mcp', bearerToken: 'om_pat_12345678_secret' },
+    },
+    { origin: 'http://127.0.0.1:4173' },
+  );
+  assert.equal(waitRun.ok, true);
+
+  for (let i = 0; i < 40; i++) {
+    if (emitted.some(msg => msg.payload?.runId === 'run-wait' && msg.payload?.event?.type === 'text_delta')) break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+
+  const active = await registry.invoke(HOST_CAPABILITIES.LOCAL_AGENT, 'getActiveRun', {
+    projectId: 'proj-2',
+  });
+  assert.equal(active.ok, true);
+  assert.equal(active.data.activeRun?.runId, 'run-wait');
+  assert.equal(active.data.activeRun?.provider, 'claude');
+  assert.equal(typeof active.data.activeRun?.startedAt, 'string');
+  assert.equal(active.data.activeRun?.text, 'Working on it...');
+  assert.equal(active.data.activeRun?.thinking, 'Inspecting active project...');
+  assert.equal(active.data.activeRun?.toolSteps?.length, 1);
+  assert.equal(active.data.activeRun?.toolSteps?.[0]?.name, 'openmotion_get_project');
+
+  const conflict = await registry.invoke(
+    HOST_CAPABILITIES.LOCAL_AGENT,
+    'startTurn',
+    {
+      runId: 'run-conflict',
+      projectId: 'proj-2',
+      sessionId: 'sess-2',
+      provider: 'claude',
+      prompt: 'Second turn',
+      mcp: { mcpUrl: 'http://127.0.0.1:4173/mcp', bearerToken: 'om_pat_12345678_secret' },
+    },
+    { origin: 'http://127.0.0.1:4173' },
+  );
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.error.code, 'CONFLICT');
+
+  const abortRes = await registry.invoke(HOST_CAPABILITIES.LOCAL_AGENT, 'abortRun', {
+    runId: 'run-wait',
+  });
+  assert.equal(abortRes.ok, true);
+  assert.deepEqual(abortRes.data, { runId: 'run-wait', aborted: true });
+  releaseSecondTurn?.();
+
+  for (let i = 0; i < 40; i++) {
+    if (emitted.some(msg => msg.payload?.runId === 'run-wait' && msg.payload?.outcome)) break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  const aborted = emitted.find(msg => msg.payload?.runId === 'run-wait' && msg.payload?.outcome);
+  assert.ok(aborted);
+  assert.equal(aborted.payload.outcome.status, 'aborted');
 });

@@ -63,7 +63,7 @@ import {
 } from './InlineMentionEditor';
 import { AgentActivityPanel } from './AgentActivityPanel';
 import { AgentMarkdown } from './AgentMarkdown';
-import { useAgentPanelStore } from './agentPanelStore';
+import { registerProjectRefreshHandler, useAgentPanelStore } from './agentPanelStore';
 import './AgentSidebarPanel.css';
 
 const DEFAULT_MODEL_SENTINEL = '__default__';
@@ -331,6 +331,22 @@ export function AgentSidebarPanel({
   const autoScrollRef = useRef(true);
   const attachmentsRef = useRef<PendingAgentAttachment[]>([]);
   attachmentsRef.current = attachments;
+  const mountedProjectRef = useRef<string | null>(projectId);
+  mountedProjectRef.current = projectId;
+
+  useEffect(() => {
+    mountedProjectRef.current = projectId;
+    if (!projectId || !onRefreshProject) {
+      return () => {
+        mountedProjectRef.current = null;
+      };
+    }
+    const unregister = registerProjectRefreshHandler(projectId, onRefreshProject);
+    return () => {
+      mountedProjectRef.current = null;
+      unregister();
+    };
+  }, [projectId, onRefreshProject]);
 
   const status = useAgentPanelStore((s) => s.status);
   const loadingStatus = useAgentPanelStore((s) => s.loadingStatus);
@@ -550,7 +566,7 @@ export function AgentSidebarPanel({
             if (failedCount > 0) {
               showToast?.(t('Some attachments could not be uploaded.'));
             }
-            if (paths.length > 0) {
+            if (paths.length > 0 && mountedProjectRef.current === projectId) {
               onRefreshProject?.();
             }
             const inlineText = serializeComposerSegments(currentSegments, pathByAssetKey);
@@ -582,9 +598,6 @@ export function AgentSidebarPanel({
         prompt: finalPrompt,
         editorContext: buildEditorContext(),
         ...(uploadedPaths.length > 0 ? { attachmentPaths: uploadedPaths } : {}),
-        onToolsCompleted: () => {
-          onRefreshProject?.();
-        },
       });
     },
     [

@@ -5,7 +5,13 @@ export {
   createCodexStreamParser,
   parseCodexDebugModels,
 } from './codex-adapter.ts';
-export { LocalAgentRunnerService, type LocalAgentRunnerDeps } from './runner-service.ts';
+export {
+  LocalAgentRunnerService,
+  type ClientCompleteTurnInput,
+  type ClientPreparedAttachment,
+  type ClientPreparedTurn,
+  type LocalAgentRunnerDeps,
+} from './runner-service.ts';
 export { WorkBuddyCliAdapter } from './workbuddy-adapter.ts';
 export {
   buildAugmentedPath,

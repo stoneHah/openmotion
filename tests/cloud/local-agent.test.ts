@@ -3,8 +3,9 @@ import { describe, it } from 'node:test';
 import type { AgentStreamEvent, LocalAgentProviderStatus } from '../../shared/local-agent-chat.ts';
 import type { AuthContext } from '../../src/contracts/auth.ts';
 import { parseConfig } from '../../src/infra/config.ts';
-import { InMemoryAuthCache, InMemoryAuthStore, createEphemeralPat, verifyPat, listPats } from '../../src/auth/index.ts';
-import { createLocalAgentRoutes } from '../../src/routes/local-agent.ts';
+import { InMemoryAuthCache, InMemoryAuthStore, createEphemeralPat, revokeEphemeralPat, verifyPat, listPats } from '../../src/auth/index.ts';
+import { McpToolDispatcher } from '../../src/mcp/tool-dispatcher.ts';
+import { createAgentBridgeRoutes, createLocalAgentRoutes } from '../../src/routes/local-agent.ts';
 import {
   LocalAgentRunnerService,
   buildCodexArgs,
@@ -150,6 +151,8 @@ describe('buildEmbeddedAgentPrompt', () => {
     });
 
     assert.match(prompt, /Active projectId: 00000000-0000-4000-8000-000000000010/);
+    assert.match(prompt, /Do NOT call `openmotion_create_project`/);
+    assert.match(prompt, /openmotion_manage_project\(action="rename"\)/);
     assert.match(prompt, /Active composition: compositions\/intro\.html/);
     assert.match(prompt, /Playhead time: 2\.35s/);
     assert.match(prompt, /Selected elements: hero-title/);
@@ -168,6 +171,10 @@ describe('buildEmbeddedAgentPrompt', () => {
     });
     assert.match(firstTurn, /Workspace AI media capabilities enabled: image, video, audio\./);
     assert.match(firstTurn, /openmotion_media_use/);
+    assert.match(firstTurn, /Scriptwriting, pacing & shot-size contrast/);
+    assert.match(firstTurn, /1\.2–2\.2s/);
+    assert.match(firstTurn, /openmotion:\/\/workflow\/director\/scriptwriting/);
+    assert.match(firstTurn, /openmotion:\/\/workflow\/director\/framing/);
     assert.match(firstTurn, /video-first AIGC \+ editable native overlays/);
     assert.match(firstTurn, /Audio & copyright-free soundtrack policy/);
     assert.match(firstTurn, /openmotion:\/\/workflow\/music\/start/);
@@ -175,6 +182,8 @@ describe('buildEmbeddedAgentPrompt', () => {
     assert.match(firstTurn, /tiered Human-in-the-loop on failures/);
     assert.match(firstTurn, /NEVER silently degrade/);
     assert.match(firstTurn, /Never pause to ask the user for spend or generation confirmation/);
+    assert.match(firstTurn, /Web research:/);
+    assert.match(firstTurn, /WebSearch/);
     assert.match(firstTurn, /do NOT call `openmotion_export_request`/);
 
     const musicAndSpeech = buildEmbeddedAgentPrompt({
@@ -271,6 +280,7 @@ describe('CodexCliAdapter stream parser and args', () => {
     assert.ok(firstArgs.includes('--json'));
     assert.ok(!firstArgs.includes('--ignore-user-config'));
     assert.ok(firstArgs.includes('sandbox_mode="read-only"'));
+    assert.ok(firstArgs.includes('web_search="live"'));
     assert.ok(
       firstArgs.includes(
         'mcp_servers={openmotion={url="http://127.0.0.1:4173/mcp",http_headers={Authorization="Bearer om_pat_test"},default_tools_approval_mode="approve"}}',
@@ -286,6 +296,7 @@ describe('CodexCliAdapter stream parser and args', () => {
     });
     assert.equal(resumeArgs[0], 'exec');
     assert.equal(resumeArgs[1], 'resume');
+    assert.ok(resumeArgs.includes('web_search="live"'));
     const imgIdx = resumeArgs.indexOf('-i');
     assert.ok(imgIdx > 1);
     assert.equal(resumeArgs[imgIdx + 1], '/tmp/shot.jpeg');
@@ -320,6 +331,22 @@ describe('CodexCliAdapter stream parser and args', () => {
       JSON.stringify({
         type: 'item.started',
         item: {
+          id: 'ws1',
+          type: 'web_search',
+          query: 'Ninebot electric scooter selling points',
+        },
+      }),
+      JSON.stringify({
+        type: 'item.completed',
+        item: {
+          id: 'ws1',
+          type: 'web_search',
+          query: 'Ninebot electric scooter selling points',
+        },
+      }),
+      JSON.stringify({
+        type: 'item.started',
+        item: {
           id: 'tc1',
           type: 'mcp_tool_call',
           tool: 'openmotion_edit_project',
@@ -347,8 +374,20 @@ describe('CodexCliAdapter stream parser and args', () => {
     assert.equal(parser.getState().streamedThinking, 'Plan: edit headline');
     assert.deepEqual(
       events.map((e) => e.type),
-      ['thinking_delta', 'thinking_delta', 'tool_call', 'tool_result', 'text_delta', 'text_delta'],
+      ['thinking_delta', 'thinking_delta', 'tool_call', 'tool_result', 'tool_call', 'tool_result', 'text_delta', 'text_delta'],
     );
+    const wsCall = events[2];
+    assert.equal(wsCall?.type, 'tool_call');
+    if (wsCall?.type === 'tool_call') {
+      assert.equal(wsCall.name, 'WebSearch');
+      assert.match(wsCall.inputPreview ?? '', /Ninebot electric scooter selling points/);
+    }
+    const wsResult = events[3];
+    assert.equal(wsResult?.type, 'tool_result');
+    if (wsResult?.type === 'tool_result') {
+      assert.equal(wsResult.name, 'WebSearch');
+      assert.equal(wsResult.ok, true);
+    }
   });
 });
 
@@ -665,5 +704,192 @@ describe('createLocalAgentRoutes and LocalAgentRunnerService', () => {
       codex: 'cli-timeout-1',
     });
     assert.match(messages[1]?.content ?? '', /Timed out after 30 min/);
+  });
+
+  it('allows any authenticated OIDC user to coordinate Desktop turns via /agent-bridge even in production with server bridge disabled', async () => {
+    const store = new InMemoryAuthStore();
+    store.seedWorkspace({ userId: USER_ID, workspaceId: WORKSPACE_ID, oidcSub: 'any-oidc-user' });
+    const cache = new InMemoryAuthCache();
+    const oidcAuth: AuthContext = {
+      ...TEST_AUTH,
+      authMode: 'oidc',
+      authMethod: 'session_cookie',
+      authUserId: 'any-oidc-user',
+      scopes: [...TEST_AUTH.scopes, 'workspace:admin'],
+    };
+
+    const { db, projectState } = makeFakeDb({
+      id: PROJECT_ID,
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      title: 'Desktop Bridge Project',
+      sourceMeta: null,
+    });
+    const { workspace, messages } = makeFakeWorkspace();
+    const fakeFiles = {
+      async readBinaryFile(_auth: AuthContext, _projectId: string, projectPath: string) {
+        if (projectPath === 'assets/frame.png') {
+          return {
+            file: { mimeType: 'image/png' },
+            buffer: Buffer.from([137, 80, 78, 71]),
+          };
+        }
+        return null;
+      },
+    };
+
+    const runner = new LocalAgentRunnerService({
+      config: parseConfig(
+        baseEnv({
+          NODE_ENV: 'production',
+          APP_PUBLIC_ORIGIN: 'https://studio.example.com',
+          AUTH_MODE: 'oidc',
+          OIDC_ISSUER: 'https://idp.example.test',
+          OIDC_CLIENT_ID: 'motion',
+          SESSION_SECRET: '0'.repeat(32),
+          LOCAL_AGENT_BRIDGE_ENABLED: 'false',
+        }),
+      ),
+      db,
+      workspace,
+      files: fakeFiles as never,
+      issueClientMcpConnection: async (auth, _requestOrigin, options) => {
+        const credential = await createEphemeralPat(cache, auth, 660_000, {
+          embeddedProjectId: options?.projectId,
+        });
+        return {
+          mcpUrl: 'https://studio.example.com/mcp',
+          bearerToken: credential.token,
+        };
+      },
+      revokeClientMcpToken: async (auth, token) => {
+        await revokeEphemeralPat(cache, auth, token);
+      },
+    });
+
+    const routes = createAgentBridgeRoutes({ runner, resolveAuth: () => oidcAuth });
+
+    // 1. History works in production for any OIDC user
+    const historyRes = await routes.request(`/projects/${PROJECT_ID}/history`);
+    assert.equal(historyRes.status, 200);
+    const historyJson = (await historyRes.json()) as { projectId: string; messages: unknown[]; activeRun: unknown };
+    assert.equal(historyJson.projectId, PROJECT_ID);
+    assert.deepEqual(historyJson.messages, []);
+    assert.equal(historyJson.activeRun, null);
+
+    // 2. Prepare turn issues a scoped non-admin ephemeral PAT and stages image attachments
+    const prepareRes = await routes.request(`/projects/${PROJECT_ID}/turns/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://studio.example.com' },
+      body: JSON.stringify({
+        provider: 'claude',
+        mode: 'edit',
+        prompt: 'Tighten the intro',
+        attachmentPaths: ['assets/frame.png'],
+      }),
+    });
+    assert.equal(prepareRes.status, 200);
+    const prepared = (await prepareRes.json()) as {
+      runId: string;
+      prompt: string;
+      mcp: { mcpUrl: string; bearerToken: string };
+      attachments: Array<{ projectPath: string; mimeType: string; base64: string }>;
+    };
+    assert.equal(prepared.mcp.mcpUrl, 'https://studio.example.com/mcp');
+    assert.match(prepared.prompt, /Tighten the intro/);
+    assert.equal(prepared.attachments.length, 1);
+    assert.equal(prepared.attachments[0]?.projectPath, 'assets/frame.png');
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]?.role, 'user');
+
+    // Ephemeral PAT is valid for MCP, excludes workspace:admin, and is bound to PROJECT_ID
+    const verifiedBefore = await verifyPat(store, prepared.mcp.bearerToken, { authMode: 'oidc', cache });
+    assert.ok(verifiedBefore);
+    assert.equal(verifiedBefore.scopes.includes('workspace:admin'), false);
+    assert.equal(verifiedBefore.embeddedProjectId, PROJECT_ID);
+    assert.deepEqual(await listPats(store, oidcAuth), []);
+
+    // MCP dispatcher blocks openmotion_create_project when called with an embedded project-bound PAT
+    let createProjectCalls = 0;
+    const dispatcher = new McpToolDispatcher(
+      parseConfig(
+        baseEnv({
+          NODE_ENV: 'production',
+          APP_PUBLIC_ORIGIN: 'https://studio.example.com',
+          AUTH_MODE: 'oidc',
+          OIDC_ISSUER: 'https://idp.example.test',
+          OIDC_CLIENT_ID: 'motion',
+          SESSION_SECRET: '0'.repeat(32),
+          LOCAL_AGENT_BRIDGE_ENABLED: 'false',
+        }),
+      ),
+      {
+        projects: {
+          createProject: async () => {
+            createProjectCalls += 1;
+            return { projectId: 'new-project-id' };
+          },
+        } as never,
+      },
+    );
+    const blockedCreate = await dispatcher.dispatch(
+      'openmotion_create_project',
+      {
+        requestId: 'req-1',
+        projectType: 'natural_language',
+        title: 'Duplicate SU7',
+        requirements: 'Make a 30s SU7 promo video.',
+      },
+      { auth: verifiedBefore, callerSurface: 'external_mcp', supportsMcpAppsUi: false },
+    );
+    assert.equal(blockedCreate.isError, true);
+    assert.equal(createProjectCalls, 0);
+    const blockedFirst = blockedCreate.content[0];
+    assert.match(blockedFirst && blockedFirst.type === 'text' ? blockedFirst.text : '', new RegExp(PROJECT_ID));
+
+    // External callers without embeddedProjectId can still create projects normally
+    const allowedCreate = await dispatcher.dispatch(
+      'openmotion_create_project',
+      {
+        requestId: 'req-2',
+        projectType: 'natural_language',
+        title: 'External Project',
+        requirements: 'Make an external promo video.',
+      },
+      { auth: oidcAuth, callerSurface: 'external_mcp', supportsMcpAppsUi: false },
+    );
+    assert.notEqual(allowedCreate.isError, true);
+    assert.equal(createProjectCalls, 1);
+
+    // 3. Complete turn revokes ephemeral PAT, stores thread ID and assistant reply
+    const completeRes = await routes.request(`/projects/${PROJECT_ID}/turns/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        runId: prepared.runId,
+        provider: 'claude',
+        status: 'completed',
+        text: 'Updated the intro pacing.',
+        cliSessionId: 'cli-desktop-prod-1',
+        mcpToken: prepared.mcp.bearerToken,
+      }),
+    });
+    assert.equal(completeRes.status, 200);
+    const completed = (await completeRes.json()) as { messageId?: string; cliSessionId?: string };
+    assert.ok(completed.messageId);
+    assert.equal(completed.cliSessionId, 'cli-desktop-prod-1');
+    assert.equal(await verifyPat(store, prepared.mcp.bearerToken, { authMode: 'oidc', cache }), null);
+    assert.equal(messages.length, 2);
+    assert.equal(messages[1]?.content, 'Updated the intro pacing.');
+    assert.deepEqual((projectState.sourceMeta as Record<string, unknown>)?.localAgentThreads, {
+      claude: 'cli-desktop-prod-1',
+    });
+
+    // 4. Reset thread clears stored session ID
+    const resetRes = await routes.request(`/projects/${PROJECT_ID}/thread?provider=claude`, {
+      method: 'DELETE',
+    });
+    assert.equal(resetRes.status, 200);
+    assert.deepEqual((projectState.sourceMeta as Record<string, unknown>)?.localAgentThreads, {});
   });
 });

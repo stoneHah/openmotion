@@ -47,9 +47,7 @@
   display: block;
   width: var(--motion-space-40);
   height: var(--motion-space-40);
-  background: var(--motion-accent);
-  -webkit-mask: url('./brand/loading-mark.svg') center / contain no-repeat;
-  mask: url('./brand/loading-mark.svg') center / contain no-repeat;
+  background: url('./brand/loading-mark.svg') center / contain no-repeat;
   animation: motion-preview-mark-breathe var(--motion-duration-loading) var(--motion-ease-standard) infinite alternate;
 }
 @container composition-preview (max-width: 280px) or (max-height: 160px) {

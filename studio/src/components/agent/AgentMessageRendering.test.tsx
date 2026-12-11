@@ -36,6 +36,35 @@ describe('agentToolFormat', () => {
     const enDisplay = describeToolStep(resourceStep, 'en');
     expect(enDisplay.label).toBe('Read guide');
     expect(enDisplay.target).toBe('director/actions');
+
+    const searchStep: LocalAgentToolStep = {
+      callId: 'c2',
+      name: 'WebSearch',
+      status: 'done',
+      inputPreview: '{"query":"九号电动车卖点"}',
+    };
+    expect(describeToolStep(searchStep, 'zh-CN')).toMatchObject({
+      icon: 'search-line',
+      label: '联网搜索',
+      target: '九号电动车卖点',
+    });
+    expect(describeToolStep(searchStep, 'en')).toMatchObject({
+      icon: 'search-line',
+      label: 'Search web',
+      target: '九号电动车卖点',
+    });
+
+    const fetchStep: LocalAgentToolStep = {
+      callId: 'c3',
+      name: 'WebFetch',
+      status: 'done',
+      inputPreview: '{"url":"https://ninebot.com/product"}',
+    };
+    expect(describeToolStep(fetchStep, 'zh-CN')).toMatchObject({
+      icon: 'global-line',
+      label: '读取网页',
+      target: 'https://ninebot.com/product',
+    });
   });
 
   it('unwraps nested MCP content envelopes and cleans truncated previews', () => {
