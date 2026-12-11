@@ -10,6 +10,7 @@ export type SettingsSectionMeta = {
 export const settingsCenterSections: readonly SettingsSectionMeta[] = [
   { id: 'account', label: 'Account', icon: 'user-3-line', group: 'Personal' },
   { id: 'subscription', label: 'Subscription & usage', icon: 'bank-card-line', group: 'Personal' },
+  { id: 'usage', label: 'Credit usage', icon: 'bar-chart-line', group: 'Personal' },
   { id: 'providers', label: 'Model providers', icon: 'brain-line', group: 'Models & connections' },
   { id: 'models', label: 'Default Agent & models', icon: 'box-3-line', group: 'Models & connections' },
   { id: 'local', label: 'Local Agents', icon: 'computer-line', group: 'Models & connections' },

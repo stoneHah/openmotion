@@ -36,6 +36,7 @@ export type I18nExtensionSource =
  * transposes them at build time into 10 independent per-locale lazy chunks.
  */
 export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/billing-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/component-inspector-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/studio-navigation-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/review-ui.json' },

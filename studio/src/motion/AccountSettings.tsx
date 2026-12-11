@@ -19,6 +19,8 @@ import { clearPrivateSwrCache, setPrivateSwrIdentity } from './swrCache';
 import { markAuthenticatedSession } from './authRecoveryStore';
 import { markOdSilentSignInResolved, optOutOfOdSilentSignIn, resetOdSilentSignInAfterSignIn, startOdSilentSignInIfEligible } from './odSilentSignIn';
 import { activeAccountOffer, buildSubscriptionUrl, MULTIMODAL_CAPABILITIES, resolveDefaultConsoleUrl, subscriptionEntryId } from './accountOffer';
+import { SelfHostedBillingPanel } from './SelfHostedBillingPanel';
+import { AccountCreditsSummary } from './AccountCreditsSummary';
 import { isDisplayablePlan, planLabel } from './BalanceEntry';
 import { BLACK_FRIDAY_CAMPAIGN, blackFridayActive, useBlackFridayActive } from './campaignAttribution';
 import { suppressOneTapAfterConfirmedLogout } from './googleOneTap';
@@ -548,6 +550,10 @@ export function AccountSettings({
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [selfHostedBillingState, setSelfHostedBillingState] = useState<'unknown' | 'available' | 'unavailable'>('unknown');
+  const handleSelfHostedBillingAvailability = useCallback((available: boolean) => {
+    setSelfHostedBillingState(available ? 'available' : 'unavailable');
+  }, []);
   const [switchingWorkspace, setSwitchingWorkspace] = useState(false);
   const switchInFlight = useRef(false);
 
@@ -715,7 +721,7 @@ export function AccountSettings({
   const noAvailableModels = signedIn && !isDevMode && account?.modelGateway?.availableModelCount === 0;
   const upgradeGuide = freeOrGoPlan || (noAvailableModels && !mediaIncluded);
   const showBlackFridayUpgradeCard = campaign && freeOrGoPlan;
-  const desktopBillingHint = isDesktopApp() && (
+  const desktopBillingHint = isDesktopApp() && selfHostedBillingState === 'unavailable' && (
     <p className="om-muted" data-desktop-billing-hint="true">
       {account?.user?.email
         ? t(
@@ -759,13 +765,17 @@ export function AccountSettings({
     <div className="om-settings-page">
       {state.error ? <SettingsError retry={() => void state.refresh(true)} /> : !account ? <SettingsLoading /> : (
         <>
-          <div className="om-account-identity">
-            <span className="om-avatar"><RemixIcon name="user-3-line" size={36} /></span>
-            <h1 className="om-title">{subscription ? t('Subscription & usage') : named ? name : email || t('Your OpenDesign account')}</h1>
-            <p className="om-muted">{(subscription || named) && email ? email : t('Your creative workspace, connected.')}</p>
-          </div>
+          {subscription ? (
+            <AccountCreditsSummary signedIn={signedIn} name={name} email={email} isDevMode={isDevMode} />
+          ) : (
+            <div className="om-account-identity">
+              <span className="om-avatar"><RemixIcon name="user-3-line" size={36} /></span>
+              <h1 className="om-title">{named ? name : email || t('Your OpenDesign account')}</h1>
+              <p className="om-muted">{(named && email) || t('Your creative workspace, connected.')}</p>
+            </div>
+          )}
 
-          {isDevMode && (
+          {isDevMode && !subscription && (
             <section className="om-card om-card-stack" role="status" data-dev-mode="true">
               <div className="om-settings-row">
                 <h2 className="om-subtitle">{t('Local Dev Mode')}</h2>
@@ -849,7 +859,8 @@ export function AccountSettings({
                   </Tooltip>
                 )}
               </div>
-              {signedIn && !account.billingUnavailable && (
+              {signedIn && <SelfHostedBillingPanel onAvailabilityChange={handleSelfHostedBillingAvailability} />}
+              {signedIn && !account.billingUnavailable && selfHostedBillingState === 'unavailable' && (
                 <PlanUsagePanel
                   account={account}
                   upgradable={!freeOrGoPlan && Boolean(plan) && plan !== 'max'}
