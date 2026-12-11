@@ -135,6 +135,7 @@ import { createExportRoutes } from '../routes/exports.ts';
 import { createGameCatalogRoutes } from '../routes/games.ts';
 import { createLocalAgentRoutes } from '../routes/local-agent.ts';
 import { createModelRoutes, type MediaJobPort } from '../routes/models.ts';
+import { createBillingRoutes } from '../routes/billing.ts';
 import { createOnboardingRoutes } from '../routes/onboarding.ts';
 import { renderCloudInstallGuide } from '../services/cloud-onboarding.ts';
 import { createProjectsRouter } from '../routes/projects.ts';
@@ -153,6 +154,7 @@ import {
   type PlatformModelGateway,
 } from '../services/model-gateway.ts';
 import { createNewApiProvisionerFromConfig } from '../services/newapi-provisioner.ts';
+import { NewApiBillingService } from '../services/newapi-billing.ts';
 import { ProjectArchiveService } from '../services/project-archive-service.ts';
 import { createOrCloneProject } from '../services/project-creation.ts';
 import {
@@ -2304,6 +2306,19 @@ export function createApiApp(deps: CreateApiAppDeps): {
     (config.AUTH_MODE === 'oidc' ? new OidcService({ ...oidcConfigFromAppConfig(config), logger }, authCache) : undefined);
   const oauth21 = buildOAuth21Config(config);
   const newApiProvisioner = createNewApiProvisionerFromConfig(config, { db, logger });
+  const billing = new NewApiBillingService({
+    baseUrl: config.MODEL_GATEWAY_MODE === 'newapi' ? config.NEW_API_BASE_URL : undefined,
+    adminToken: config.MODEL_GATEWAY_MODE === 'newapi' ? config.NEW_API_ADMIN_TOKEN : undefined,
+    ensureWorkspaceUser: async (workspaceId, signal) => {
+      if (!newApiProvisioner) {
+        throw new CloudError('SERVICE_UNAVAILABLE', 'New API provisioning is not configured', {
+          status: 503,
+        });
+      }
+      const credential = await newApiProvisioner.provisionWorkspace({ workspaceId, signal });
+      return { externalUserId: credential.externalUserId };
+    },
+  });
   const gateway =
     deps.gateway ??
     createPlatformModelGateway(config, {
@@ -3325,6 +3340,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
   });
   app.use('/motion-api/account/*', authWithWelcome);
   app.use('/motion-api/local-agent/*', authWithWelcome);
+  app.use('/motion-api/billing/*', authWithWelcome);
 
   app.route(
     '/',
@@ -3349,6 +3365,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
     '/motion-api/models',
     createModelRoutes({ gateway, authStore, mediaJobs, consoleUrl: config.OPENDESIGN_CONSOLE_URL }),
   );
+  app.route('/motion-api/billing', createBillingRoutes({ billing }));
   app.route(
     '/motion-api/account',
     createAccountRoutes({

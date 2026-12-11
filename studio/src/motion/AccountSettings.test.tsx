@@ -36,12 +36,13 @@ async function open(
   locale: Locale = 'en',
   section: 'account' | 'subscription' = 'account',
   tokens: PersonalAccessTokenRecord[] = [],
-  options?: { openSubscription?: () => void },
+  options?: { openSubscription?: () => void; billingPlans?: unknown },
 ) {
   hooks.summary = { consoleUrl: 'https://open-design.ai/cloud', ...account };
   hooks.tokens = tokens;
   hooks.request.mockImplementation(async (path: string, method = 'GET', body?: Record<string, unknown>) => {
     if (path.startsWith('account/summary')) return hooks.summary;
+    if (path === 'billing/plans' && options?.billingPlans !== undefined) return options.billingPlans;
     if (path === 'connections' && method === 'GET') return { connections: [] };
     if (path === 'tokens' && method === 'GET') return { tokens: hooks.tokens };
     if (path === 'tokens' && method === 'POST') {
@@ -301,6 +302,30 @@ it('explains that account models still work when the plan and balance cannot be 
   expect(page.textContent).toContain('暂时无法读取订阅和余额。账户模型不受影响，可以照常使用。');
 });
 
+it('reloads credits immediately after a successful payment', async () => {
+  await open({ state: 'signed-in', user: { email: 'ada@example.test' } }, 'zh-CN', 'subscription');
+  const creditCalls = () => hooks.request.mock.calls.filter(([path]) => path === 'billing/account').length;
+  expect(creditCalls()).toBe(1);
+  await act(async () => window.dispatchEvent(new Event('motion:billing-changed')));
+  expect(creditCalls()).toBe(2);
+});
+
+it('does not flash the legacy plan card while self-hosted plans are loading', async () => {
+  const deferred = Promise.withResolvers<unknown>();
+  const page = await open(
+    { state: 'signed-in', user: { email: 'ada@example.test' } },
+    'zh-CN',
+    'subscription',
+    [],
+    { billingPlans: deferred.promise },
+  );
+  expect(page.querySelector('.om-plan-usage')).toBeNull();
+  expect(page.querySelector('[data-billing="self-hosted"] .om-skeleton')).not.toBeNull();
+
+  await act(async () => deferred.resolve({ available: false }));
+  expect(page.querySelector('.om-plan-usage')).not.toBeNull();
+});
+
 it('passes a fresh subscription entry on ordinary and middle clicks without account credentials', async () => {
   const page = await open({ state: 'signed-in', user: { email: 'ada@example.test' }, plan: 'plus', balance: '12.00' }, 'en', 'subscription');
   const link = page.querySelector<HTMLAnchorElement>('.om-plan-usage-console')!;
@@ -345,7 +370,7 @@ it('replaces missing billing metrics with a dashboard link on 403 and restores t
   expect(url.searchParams.get('billing')).toBe('plan');
   expect(url.searchParams.get('od_origin')).toBe('openmotion');
   hooks.summary = { state: 'signed-in', plan: 'pro', balance: '0.00', consoleUrl: 'https://open-design.ai/cloud' };
-  await act(async () => page.querySelector<HTMLButtonElement>('button[aria-busy]')!.click());
+  await act(async () => page.querySelector<HTMLButtonElement>('button[aria-label="刷新账户"]')!.click());
   expect(page.querySelector('.om-plan-usage')?.textContent).toContain('$0.00');
   expect(page.querySelector('.om-plan-usage')?.textContent).toContain('Pro');
   expect(page.textContent).not.toContain('账单服务拒绝了本次查询');

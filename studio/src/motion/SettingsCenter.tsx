@@ -9,6 +9,7 @@ import { Select } from '../components/ui/Select';
 import { AppearanceSettings } from './AppearanceSettings';
 import { ModelSettings, ModelSettingsSignInGuide, modelKindLabel, useModelSettingsSignedOut } from './ModelSettings';
 import { AccountSettings, useAccountSummary } from './AccountSettings';
+import { CreditUsagePanel } from './CreditUsagePanel';
 import { PrivacySettings } from './PrivacySettings';
 import { clickMethod, clickOption, trackStudioClick } from './editorTracking';
 import { ModelSwitcher } from './ModelSwitcher';
@@ -151,6 +152,8 @@ export function SettingsCenter({
               openProviders={openProviders}
               openSubscription={() => onSection('subscription')}
             />
+          ) : effectiveSection === 'usage' ? (
+            <CreditUsagePanel />
           ) : effectiveSection === 'models' ? (
             <DefaultModels openProviders={openProviders} openAccount={() => onSection('subscription')} openSignIn={() => onSection('account')} />
           ) : effectiveSection === 'appearance' ? (
