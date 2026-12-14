@@ -368,6 +368,8 @@ const HOST_METHOD_SCHEMA_REGISTRY: Record<string, Record<string, z.ZodType>> = {
     getWorkBuddySignIn: EmptyParamsSchema,
     startWorkBuddySignIn: EmptyParamsSchema,
     cancelWorkBuddySignIn: LocalAgentCancelWorkBuddySignInParamsSchema,
+    pickWorkBuddyLocation: EmptyParamsSchema,
+    clearWorkBuddyLocation: EmptyParamsSchema,
   },
 };
 

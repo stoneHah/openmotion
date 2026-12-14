@@ -26,6 +26,7 @@ function boots(): "light" | "dark" {
 
 afterEach(() => {
   cleanupMounted();
+  vi.restoreAllMocks();
   localStorage.clear();
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.themePreference;
@@ -45,13 +46,19 @@ describe("Studio's theme", () => {
     expect(boots()).toBe(savedStudioTheme());
   });
 
-  it("opens dark the first time without saving an explicit choice", () => {
-    expect(boots()).toBe("dark");
-    expect(savedStudioTheme()).toBe("dark");
-    expect(document.documentElement.dataset.themePreference).toBe("dark");
-    expect(localStorage.getItem(KEY)).toBeNull();
-    const chrome = page.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!;
-    expect(chrome.content).toBe(chrome.dataset.dark);
+  it.each(["light", "dark"])("follows a %s system on first paint without saving a choice", (theme) => {
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: theme === "dark" } as MediaQueryList);
+    const chrome = page.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.cloneNode(true) as HTMLMetaElement;
+    document.head.append(chrome);
+    try {
+      expect(boots()).toBe(theme);
+      expect(savedStudioTheme()).toBe(theme);
+      expect(document.documentElement.dataset.themePreference).toBe("system");
+      expect(chrome.content).toBe(chrome.dataset[theme]);
+      expect(localStorage.getItem(KEY)).toBeNull();
+    } finally {
+      chrome.remove();
+    }
   });
 
   it("runs the boot script before the app's module", () => {

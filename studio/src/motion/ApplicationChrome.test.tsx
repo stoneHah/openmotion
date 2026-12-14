@@ -98,13 +98,13 @@ it('switches the theme from the appearance submenu without navigating to setting
   const light = () => [...submenu()!.querySelectorAll('[role="menuitemradio"]')].find(item => item.textContent === 'Light')!;
 
   await click(avatar);
-  expect(appearance().textContent).toBe('AppearanceDark');
+  expect(appearance().textContent).toBe('AppearanceSystem');
   act(() => {
     appearance().focus();
     appearance().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
   });
   await settle();
-  expect(submenu()?.querySelector('[aria-checked="true"]')?.textContent).toBe('Dark');
+  expect(submenu()?.querySelector('[aria-checked="true"]')?.textContent).toBe('System');
   expect([...submenu()!.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent)).toEqual(['Light', 'Dark', 'System']);
   await click(light());
 
@@ -137,7 +137,7 @@ it('offers guests direct sign-in with their return URL and text draft, without a
   expect(openSettings).toHaveBeenCalledWith('help');
   await click(document.querySelector('[aria-label="Interface preferences"]'));
   const menu = document.querySelector('[role="menu"][aria-label="Interface preferences"]')!;
-  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['AppearanceDark', 'LanguageEnglish']);
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['AppearanceSystem', 'LanguageEnglish']);
 });
 
 it('does not expose account actions while authentication is still being checked', () => {

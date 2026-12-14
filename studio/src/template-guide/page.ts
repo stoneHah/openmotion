@@ -52,11 +52,13 @@ function host(action: GuideAction, value?: TemplateGuideDraft): Promise<any> {
 async function mount() {
   const root = document.documentElement;
   root.dataset.motionUi = ''; root.dataset.templateGuide = config.id;
+  const systemScheme = window.matchMedia?.('(prefers-color-scheme: dark)');
   const syncTheme = () => {
-    const theme = readStudioUiPreferences().theme || 'light';
-    root.dataset.theme = root.dataset.openmotionGuide || (theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme);
+    const theme = readStudioUiPreferences().theme ?? 'system';
+    root.dataset.theme = root.dataset.openmotionGuide || (theme === 'system' ? (systemScheme?.matches ? 'dark' : 'light') : theme);
   };
   syncTheme(); window.addEventListener('storage', syncTheme);
+  if (parent === window) systemScheme?.addEventListener('change', syncTheme);
   const original = document.querySelector<HTMLElement>('#board-view');
   const source = document.querySelector<HTMLElement>('#source-view') || (config.motionDocument ? element('section') : null);
   if (source && !source.id) { source.id = 'source-view'; source.hidden = true; source.append(element('pre', '', config.motionDocument)); }

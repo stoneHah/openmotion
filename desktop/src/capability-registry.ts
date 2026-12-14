@@ -6,8 +6,10 @@ import {
   type DesktopLocalAgentAbortRunParams,
   type DesktopLocalAgentAbortRunResult,
   type DesktopLocalAgentCancelWorkBuddySignInParams,
+  type DesktopLocalAgentClearWorkBuddyLocationResult,
   type DesktopLocalAgentGetActiveRunParams,
   type DesktopLocalAgentGetActiveRunResult,
+  type DesktopLocalAgentPickWorkBuddyLocationResult,
   type DesktopLocalAgentStartTurnParams,
   type DesktopLocalAgentStartTurnResult,
   type DesktopLocalAgentStatusParams,
@@ -900,6 +902,12 @@ export type LocalAgentCapabilityDeps = {
   cancelWorkBuddySignIn?: (
     params: DesktopLocalAgentCancelWorkBuddySignInParams,
   ) => Promise<HostInvokeResult<unknown>> | HostInvokeResult<unknown>;
+  pickWorkBuddyLocation?: () =>
+    | Promise<HostInvokeResult<DesktopLocalAgentPickWorkBuddyLocationResult>>
+    | HostInvokeResult<DesktopLocalAgentPickWorkBuddyLocationResult>;
+  clearWorkBuddyLocation?: () =>
+    | Promise<HostInvokeResult<DesktopLocalAgentClearWorkBuddyLocationResult>>
+    | HostInvokeResult<DesktopLocalAgentClearWorkBuddyLocationResult>;
   status?: HostCapabilityStatus;
   reason?: string;
 };
@@ -1016,6 +1024,34 @@ export function createLocalAgentCapabilityModule(
             return hostErr('UNSUPPORTED', 'WorkBuddy sign-in is not supported in this host');
           }
           return deps.cancelWorkBuddySignIn(checked.data);
+        },
+      },
+      pickWorkBuddyLocation: {
+        handler: async params => {
+          const checked = validateHostMethodParams(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'pickWorkBuddyLocation',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.pickWorkBuddyLocation) {
+            return hostErr('UNSUPPORTED', 'Selecting WorkBuddy location is not supported in this host');
+          }
+          return deps.pickWorkBuddyLocation();
+        },
+      },
+      clearWorkBuddyLocation: {
+        handler: async params => {
+          const checked = validateHostMethodParams(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'clearWorkBuddyLocation',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.clearWorkBuddyLocation) {
+            return hostErr('UNSUPPORTED', 'Clearing WorkBuddy location is not supported in this host');
+          }
+          return deps.clearWorkBuddyLocation();
         },
       },
     },

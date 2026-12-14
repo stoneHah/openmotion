@@ -87,6 +87,7 @@ export interface DesktopLocalAgentHostOptions {
   readonly defaultTimeoutMs?: number;
   readonly adapters?: readonly LocalAgentAdapter[];
   readonly workBuddySignIn?: WorkBuddySignInService;
+  readonly getWorkBuddyCustomCliPath?: () => string | undefined;
   readonly logger?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
@@ -186,7 +187,9 @@ export class DesktopLocalAgentHost {
     const adapterList = options.adapters ?? [
       new ClaudeCliAdapter(),
       new CodexCliAdapter(),
-      new WorkBuddyCliAdapter(),
+      new WorkBuddyCliAdapter(process.env, {
+        getCustomCliPath: options.getWorkBuddyCustomCliPath,
+      }),
     ];
     this.adapters = new Map(adapterList.map(adapter => [adapter.id, adapter]));
     this.workBuddySignIn = options.workBuddySignIn ?? new WorkBuddySignInService();

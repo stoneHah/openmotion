@@ -86,12 +86,15 @@ describe("live embedded host theme", () => {
     expect(shownStudioTheme()).toBe("dark");
   });
 
-  it("leaves standalone Studio's theme and manual toggle alone", () => {
+  it("follows live system changes in standalone Studio until the user picks a theme", () => {
     history.replaceState(null, "", "/?embed=0");
-    document.documentElement.dataset.theme = "paper";
     const change = hostScheme(true);
     unbind = bindEmbeddedStudioTheme();
+    expect(shownStudioTheme()).toBe("dark");
+    change(false);
     expect(shownStudioTheme()).toBe("light");
+    expect(localStorage.getItem(KEY)).toBeNull();
+    setStudioTheme("light");
     change(true);
     expect(shownStudioTheme()).toBe("light");
     expect(mountHost(<ThemeToggle />).querySelector("button")).not.toBeNull();

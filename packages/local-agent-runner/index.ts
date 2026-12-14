@@ -34,7 +34,11 @@ export {
   type LocalAgentImageAttachment,
   type LocalAgentMcpConnection,
 } from './types.ts';
-export { WorkBuddyCliAdapter } from './workbuddy-adapter.ts';
+export {
+  WorkBuddyCliAdapter,
+  validateWorkBuddyLocation,
+  workBuddyLauncherCandidatesFromLocation,
+} from './workbuddy-adapter.ts';
 export {
   beginWorkBuddySignIn,
   getWorkBuddyCredentials,

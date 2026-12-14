@@ -23,6 +23,7 @@ export interface LocalAgentProviderStatus {
   readonly models: readonly LocalAgentModelOption[];
   readonly authorization?: 'required' | 'connected' | 'expired';
   readonly setupRequired?: boolean;
+  readonly customLocation?: boolean;
   readonly error?: string;
 }
 

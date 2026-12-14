@@ -458,7 +458,7 @@ export function applyDesktopDocumentAttributes(chrome: DesktopChromeInsets | nul
   root.style.setProperty('--om-desktop-safe-top', `${safeTop}px`);
 }
 
-export function syncDesktopTheme(theme: 'light' | 'dark'): void {
+export function syncDesktopTheme(theme: 'light' | 'dark' | 'system'): void {
   const bridge = getDesktopHostBridge();
   if (!bridge) return;
   void hasHostCapability(HOST_CAPABILITIES.WINDOW, '1.0.0', bridge)

@@ -691,6 +691,7 @@ const desktopSecretStore = createElectronSafeSecretStore({
 });
 
 const localAgentHost = new DesktopLocalAgentHost({
+  getWorkBuddyCustomCliPath: () => desktopPrefs.get().workBuddyCliPath,
   logger: {
     warn: (message, meta) => {
       logger.warn('main', `[local-agent] ${message}`, meta);

@@ -1,6 +1,3 @@
-// Standalone Studio defaults to Dark; embedded Studio (embed=1) defaults to System,
-// i.e. it follows the host app until the user picks Light or Dark. Each context keeps
-// its own saved choice. index.html mirrors this before first paint.
 import { useSyncExternalStore } from "react";
 import {
   readStudioUiPreferences,
@@ -17,7 +14,7 @@ export function savedStudioTheme(): StudioTheme {
 
 export function savedStudioThemePreference(): StudioThemePreference {
   const preferences = readStudioUiPreferences();
-  return studioUsesHostTheme() ? preferences.embeddedTheme ?? 'system' : preferences.theme ?? 'dark';
+  return (studioUsesHostTheme() ? preferences.embeddedTheme : preferences.theme) ?? 'system';
 }
 const systemTheme = (): StudioTheme => window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
 
@@ -32,17 +29,21 @@ function applyStudioTheme(theme: StudioTheme): void {
   const chromeColor = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   const value = chromeColor?.dataset[theme];
   if (chromeColor && value) chromeColor.content = value;
-  syncDesktopTheme(theme);
+}
+
+function applyThemePreference(choice: StudioThemePreference): void {
+  document.documentElement.dataset.themePreference = choice;
+  applyStudioTheme(choice === 'system' ? systemTheme() : choice);
+  syncDesktopTheme(choice);
 }
 
 export function studioUsesHostTheme(): boolean {
   return new URLSearchParams(location.search).get("embed") === "1";
 }
 
-/** System mode (the embedded default) tracks the host's color-scheme media preference. */
 export function bindEmbeddedStudioTheme(): () => void {
   const root = document.documentElement;
-  root.dataset.themePreference = savedStudioThemePreference();
+  applyThemePreference(savedStudioThemePreference());
   if (!window.matchMedia) return () => {};
   const preference = window.matchMedia("(prefers-color-scheme: dark)");
   const apply = () => {
@@ -50,10 +51,8 @@ export function bindEmbeddedStudioTheme(): () => void {
   };
   const storage = (event: StorageEvent) => {
     if (event.key !== 'hf-studio-ui-preferences' && event.key !== null) return;
-    const choice = savedStudioThemePreference(); root.dataset.themePreference = choice;
-    applyStudioTheme(choice === 'system' ? systemTheme() : choice);
+    applyThemePreference(savedStudioThemePreference());
   };
-  apply();
   preference.addEventListener("change", apply);
   window.addEventListener('storage', storage);
   return () => { preference.removeEventListener("change", apply); window.removeEventListener('storage', storage); };
@@ -61,8 +60,7 @@ export function bindEmbeddedStudioTheme(): () => void {
 
 export function setStudioTheme(theme: StudioThemePreference): void {
   writeStudioUiPreferences(studioUsesHostTheme() ? { embeddedTheme: theme } : { theme });
-  document.documentElement.dataset.themePreference = theme;
-  applyStudioTheme(theme === 'system' ? systemTheme() : theme);
+  applyThemePreference(theme);
 }
 
 function subscribe(listener: () => void): () => void {

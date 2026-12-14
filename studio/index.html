@@ -35,10 +35,8 @@
     <!-- openmotion:observability-config -->
     <!-- openmotion:tracking-config -->
     <script>
-      // Standalone defaults to Dark; embedded (embed=1) defaults to System and follows
-      // the host until the user picks a theme. Resolve before paint; main.tsx binds live changes.
       const embedded = new URLSearchParams(location.search).get("embed") === "1";
-      let preference = embedded ? "system" : "dark";
+      let preference = "system";
       try {
         const prefs = JSON.parse(localStorage.getItem("hf-studio-ui-preferences") || "{}");
         const saved = embedded ? prefs?.embeddedTheme : prefs?.theme;

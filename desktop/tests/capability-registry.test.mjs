@@ -673,6 +673,8 @@ test('shell capabilities expose one canonical name per method and event', () => 
         'getWorkBuddySignIn',
         'startWorkBuddySignIn',
         'cancelWorkBuddySignIn',
+        'pickWorkBuddyLocation',
+        'clearWorkBuddyLocation',
       ],
       events: ['event'],
     },
@@ -832,8 +834,18 @@ test('localAgent desktop capability runs local CLI adapter, streams events, stag
       },
       abortRun: ({ runId }) => hostOk({ runId, aborted: host.abortRun(runId) }),
       getWorkBuddySignIn: () => hostOk(host.getWorkBuddySignIn()),
+      pickWorkBuddyLocation: () => hostOk({ canceled: false, path: '/opt/WorkBuddy/cli/bin/codebuddy' }),
+      clearWorkBuddyLocation: () => hostOk({ cleared: true }),
     }),
   );
+
+  const pickRes = await registry.invoke(HOST_CAPABILITIES.LOCAL_AGENT, 'pickWorkBuddyLocation');
+  assert.equal(pickRes.ok, true);
+  assert.deepEqual(pickRes.data, { canceled: false, path: '/opt/WorkBuddy/cli/bin/codebuddy' });
+
+  const clearRes = await registry.invoke(HOST_CAPABILITIES.LOCAL_AGENT, 'clearWorkBuddyLocation');
+  assert.equal(clearRes.ok, true);
+  assert.deepEqual(clearRes.data, { cleared: true });
 
   const statusRes = await registry.invoke(HOST_CAPABILITIES.LOCAL_AGENT, 'getStatus', {
     forceRefresh: true,

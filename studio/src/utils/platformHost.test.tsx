@@ -43,11 +43,11 @@ import {
   openBillingAndRefreshOnFocus,
   openExternalUrl,
   startDesktopBrowserLogin,
-  syncDesktopTheme,
   useDesktopChrome,
   useDesktopUpdateState,
   useHostCapabilities,
 } from './platformHost';
+import { bindEmbeddedStudioTheme, setStudioTheme } from './studioTheme';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -151,6 +151,8 @@ afterEach(() => {
   delete window.__OPENMOTION_HOST__;
   disconnectLocalConnectBridge();
   applyDesktopDocumentAttributes(null);
+  delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.themePreference;
   localStorage.clear();
   sessionStorage.clear();
   vi.restoreAllMocks();
@@ -263,8 +265,12 @@ describe('platformHost universal bridge', () => {
     expect(document.documentElement.style.getPropertyValue('--om-desktop-inset-left')).toBe('78px');
 
     notifyDesktopRendererReady();
-    syncDesktopTheme('light');
+    const unbindTheme = bindEmbeddedStudioTheme();
     await flushMicrotasks();
+    expect(mock.invokeMock).toHaveBeenCalledWith(HOST_CAPABILITIES.WINDOW, 'setTheme', { theme: 'system' });
+    setStudioTheme('light');
+    await flushMicrotasks();
+    unbindTheme();
 
     const readyCalls = mock.invokeMock.mock.calls.filter(
       ([cap, method]) => cap === HOST_CAPABILITIES.WINDOW && method === 'rendererReady',

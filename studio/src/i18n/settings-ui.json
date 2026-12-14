@@ -553,7 +553,15 @@
     "WorkBuddy account": "WorkBuddy 账户",
     "Get WorkBuddy": "下载 WorkBuddy",
     "Reconnect WorkBuddy": "重新连接 WorkBuddy",
-    "Connect WorkBuddy": "连接 WorkBuddy"
+    "Connect WorkBuddy": "连接 WorkBuddy",
+    "Choose location": "选择位置",
+    "Change location": "更改位置",
+    "Reset location": "重置位置",
+    "WorkBuddy location updated": "已更新 WorkBuddy 位置",
+    "WorkBuddy location reset": "已重置 WorkBuddy 位置",
+    "The selected location does not contain a valid WorkBuddy installation.": "所选位置不包含有效的 WorkBuddy 安装。",
+    "Could not update WorkBuddy location. Try again.": "无法更新 WorkBuddy 位置，请重试。",
+    "Could not reset WorkBuddy location. Try again.": "无法重置 WorkBuddy 位置，请重试。"
   },
   "ja": {
     "Interface preferences": "表示設定",
@@ -878,7 +886,15 @@
     "WorkBuddy account": "WorkBuddy アカウント",
     "Get WorkBuddy": "WorkBuddy を入手",
     "Reconnect WorkBuddy": "WorkBuddy に再接続",
-    "Connect WorkBuddy": "WorkBuddy に接続"
+    "Connect WorkBuddy": "WorkBuddy に接続",
+    "Choose location": "場所を選択",
+    "Change location": "場所を変更",
+    "Reset location": "場所をリセット",
+    "WorkBuddy location updated": "WorkBuddy の場所を更新しました",
+    "WorkBuddy location reset": "WorkBuddy の場所をリセットしました",
+    "The selected location does not contain a valid WorkBuddy installation.": "選択した場所に有効な WorkBuddy が見つかりません。",
+    "Could not update WorkBuddy location. Try again.": "WorkBuddy の場所を更新できませんでした。もう一度お試しください。",
+    "Could not reset WorkBuddy location. Try again.": "WorkBuddy の場所をリセットできませんでした。もう一度お試しください。"
   },
   "ko": {
     "Interface preferences": "화면 환경설정",
@@ -1098,7 +1114,15 @@
     "WorkBuddy account": "WorkBuddy 계정",
     "Get WorkBuddy": "WorkBuddy 다운로드",
     "Reconnect WorkBuddy": "WorkBuddy 다시 연결",
-    "Connect WorkBuddy": "WorkBuddy 연결"
+    "Connect WorkBuddy": "WorkBuddy 연결",
+    "Choose location": "위치 선택",
+    "Change location": "위치 변경",
+    "Reset location": "위치 초기화",
+    "WorkBuddy location updated": "WorkBuddy 위치가 업데이트되었습니다",
+    "WorkBuddy location reset": "WorkBuddy 위치가 초기화되었습니다",
+    "The selected location does not contain a valid WorkBuddy installation.": "선택한 위치에 유효한 WorkBuddy 설치 파일이 없습니다.",
+    "Could not update WorkBuddy location. Try again.": "WorkBuddy 위치를 업데이트할 수 없습니다. 다시 시도해 주세요.",
+    "Could not reset WorkBuddy location. Try again.": "WorkBuddy 위치를 초기화할 수 없습니다. 다시 시도해 주세요."
   },
   "de": {
     "Interface preferences": "Darstellungseinstellungen",
@@ -1318,7 +1342,15 @@
     "WorkBuddy account": "WorkBuddy-Konto",
     "Get WorkBuddy": "WorkBuddy herunterladen",
     "Reconnect WorkBuddy": "WorkBuddy erneut verbinden",
-    "Connect WorkBuddy": "WorkBuddy verbinden"
+    "Connect WorkBuddy": "WorkBuddy verbinden",
+    "Choose location": "Speicherort wählen",
+    "Change location": "Speicherort ändern",
+    "Reset location": "Speicherort zurücksetzen",
+    "WorkBuddy location updated": "WorkBuddy-Speicherort aktualisiert",
+    "WorkBuddy location reset": "WorkBuddy-Speicherort zurückgesetzt",
+    "The selected location does not contain a valid WorkBuddy installation.": "Der ausgewählte Speicherort enthält keine gültige WorkBuddy-Installation.",
+    "Could not update WorkBuddy location. Try again.": "Der WorkBuddy-Speicherort konnte nicht aktualisiert werden. Bitte erneut versuchen.",
+    "Could not reset WorkBuddy location. Try again.": "Der WorkBuddy-Speicherort konnte nicht zurückgesetzt werden. Bitte erneut versuchen."
   },
   "fr": {
     "Interface preferences": "Préférences d’affichage",
@@ -1538,7 +1570,15 @@
     "WorkBuddy account": "Compte WorkBuddy",
     "Get WorkBuddy": "Télécharger WorkBuddy",
     "Reconnect WorkBuddy": "Reconnecter WorkBuddy",
-    "Connect WorkBuddy": "Connecter WorkBuddy"
+    "Connect WorkBuddy": "Connecter WorkBuddy",
+    "Choose location": "Choisir l’emplacement",
+    "Change location": "Modifier l’emplacement",
+    "Reset location": "Réinitialiser l’emplacement",
+    "WorkBuddy location updated": "Emplacement de WorkBuddy mis à jour",
+    "WorkBuddy location reset": "Emplacement de WorkBuddy réinitialisé",
+    "The selected location does not contain a valid WorkBuddy installation.": "L’emplacement sélectionné ne contient pas d’installation WorkBuddy valide.",
+    "Could not update WorkBuddy location. Try again.": "Impossible de mettre à jour l’emplacement de WorkBuddy. Veuillez réessayer.",
+    "Could not reset WorkBuddy location. Try again.": "Impossible de réinitialiser l’emplacement de WorkBuddy. Veuillez réessayer."
   },
   "ru": {
     "Interface preferences": "Настройки интерфейса",
@@ -1758,7 +1798,15 @@
     "WorkBuddy account": "Аккаунт WorkBuddy",
     "Get WorkBuddy": "Скачать WorkBuddy",
     "Reconnect WorkBuddy": "Переподключить WorkBuddy",
-    "Connect WorkBuddy": "Подключить WorkBuddy"
+    "Connect WorkBuddy": "Подключить WorkBuddy",
+    "Choose location": "Выбрать расположение",
+    "Change location": "Изменить расположение",
+    "Reset location": "Сбросить расположение",
+    "WorkBuddy location updated": "Расположение WorkBuddy обновлено",
+    "WorkBuddy location reset": "Расположение WorkBuddy сброшено",
+    "The selected location does not contain a valid WorkBuddy installation.": "В выбранной папке не найдена корректная установка WorkBuddy.",
+    "Could not update WorkBuddy location. Try again.": "Не удалось обновить расположение WorkBuddy. Попробуйте снова.",
+    "Could not reset WorkBuddy location. Try again.": "Не удалось сбросить расположение WorkBuddy. Попробуйте снова."
   },
   "es": {
     "Interface preferences": "Preferencias de interfaz",
@@ -1978,7 +2026,15 @@
     "WorkBuddy account": "Cuenta de WorkBuddy",
     "Get WorkBuddy": "Descargar WorkBuddy",
     "Reconnect WorkBuddy": "Reconectar WorkBuddy",
-    "Connect WorkBuddy": "Conectar WorkBuddy"
+    "Connect WorkBuddy": "Conectar WorkBuddy",
+    "Choose location": "Elegir ubicación",
+    "Change location": "Cambiar ubicación",
+    "Reset location": "Restablecer ubicación",
+    "WorkBuddy location updated": "Ubicación de WorkBuddy actualizada",
+    "WorkBuddy location reset": "Ubicación de WorkBuddy restablecida",
+    "The selected location does not contain a valid WorkBuddy installation.": "La ubicación seleccionada no contiene una instalación válida de WorkBuddy.",
+    "Could not update WorkBuddy location. Try again.": "No se pudo actualizar la ubicación de WorkBuddy. Inténtalo de nuevo.",
+    "Could not reset WorkBuddy location. Try again.": "No se pudo restablecer la ubicación de WorkBuddy. Inténtalo de nuevo."
   },
   "pt-BR": {
     "Interface preferences": "Preferências da interface",
@@ -2198,7 +2254,15 @@
     "WorkBuddy account": "Conta WorkBuddy",
     "Get WorkBuddy": "Baixar WorkBuddy",
     "Reconnect WorkBuddy": "Reconectar WorkBuddy",
-    "Connect WorkBuddy": "Conectar WorkBuddy"
+    "Connect WorkBuddy": "Conectar WorkBuddy",
+    "Choose location": "Escolher local",
+    "Change location": "Alterar local",
+    "Reset location": "Redefinir local",
+    "WorkBuddy location updated": "Local do WorkBuddy atualizado",
+    "WorkBuddy location reset": "Local do WorkBuddy redefinido",
+    "The selected location does not contain a valid WorkBuddy installation.": "O local selecionado não contém uma instalação válida do WorkBuddy.",
+    "Could not update WorkBuddy location. Try again.": "Não foi possível atualizar o local do WorkBuddy. Tente novamente.",
+    "Could not reset WorkBuddy location. Try again.": "Não foi possível redefinir o local do WorkBuddy. Tente novamente."
   },
   "it": {
     "Interface preferences": "Preferenze dell’interfaccia",
@@ -2418,7 +2482,15 @@
     "WorkBuddy account": "Account WorkBuddy",
     "Get WorkBuddy": "Scarica WorkBuddy",
     "Reconnect WorkBuddy": "Riconnetti WorkBuddy",
-    "Connect WorkBuddy": "Connetti WorkBuddy"
+    "Connect WorkBuddy": "Connetti WorkBuddy",
+    "Choose location": "Scegli posizione",
+    "Change location": "Cambia posizione",
+    "Reset location": "Ripristina posizione",
+    "WorkBuddy location updated": "Posizione di WorkBuddy aggiornata",
+    "WorkBuddy location reset": "Posizione di WorkBuddy ripristinata",
+    "The selected location does not contain a valid WorkBuddy installation.": "La posizione selezionata non contiene un’installazione valida di WorkBuddy.",
+    "Could not update WorkBuddy location. Try again.": "Impossibile aggiornare la posizione di WorkBuddy. Riprova.",
+    "Could not reset WorkBuddy location. Try again.": "Impossibile ripristinare la posizione di WorkBuddy. Riprova."
   },
   "tr": {
     "Interface preferences": "Arayüz tercihleri",
@@ -2638,6 +2710,14 @@
     "WorkBuddy account": "WorkBuddy hesabı",
     "Get WorkBuddy": "WorkBuddy indir",
     "Reconnect WorkBuddy": "WorkBuddy uygulamasını yeniden bağla",
-    "Connect WorkBuddy": "WorkBuddy bağla"
+    "Connect WorkBuddy": "WorkBuddy bağla",
+    "Choose location": "Konum seç",
+    "Change location": "Konumu değiştir",
+    "Reset location": "Konumu sıfırla",
+    "WorkBuddy location updated": "WorkBuddy konumu güncellendi",
+    "WorkBuddy location reset": "WorkBuddy konumu sıfırlandı",
+    "The selected location does not contain a valid WorkBuddy installation.": "Seçilen konumda geçerli bir WorkBuddy kurulumu bulunamadı.",
+    "Could not update WorkBuddy location. Try again.": "WorkBuddy konumu güncellenemedi. Tekrar deneyin.",
+    "Could not reset WorkBuddy location. Try again.": "WorkBuddy konumu sıfırlanamadı. Tekrar deneyin."
   }
 }

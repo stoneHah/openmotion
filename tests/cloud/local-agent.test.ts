@@ -6,6 +6,7 @@ import { parseConfig } from '../../src/infra/config.ts';
 import { InMemoryAuthCache, InMemoryAuthStore, createEphemeralPat, revokeEphemeralPat, verifyPat, listPats } from '../../src/auth/index.ts';
 import { McpToolDispatcher } from '../../src/mcp/tool-dispatcher.ts';
 import { createAgentBridgeRoutes, createLocalAgentRoutes } from '../../src/routes/local-agent.ts';
+import { windowsCliCandidates } from '../../packages/local-agent-runner/types.ts';
 import {
   LocalAgentRunnerService,
   buildCodexArgs,
@@ -269,10 +270,18 @@ describe('ClaudeCliAdapter stream parser', () => {
 });
 
 describe('CodexCliAdapter stream parser and args', () => {
+  it('finds native Windows executables without invoking npm shell shims', () => {
+    const names = windowsCliCandidates('codex', 'x64');
+    assert.equal(names[0], 'codex.exe');
+    assert.ok(names.every(name => name.endsWith('.exe')));
+    assert.ok(names.includes('node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'));
+    assert.ok(windowsCliCandidates('codex', 'arm64').includes('node_modules/@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/codex/codex.exe'));
+    assert.deepEqual(windowsCliCandidates('claude'), ['claude.exe']);
+  });
+
   it('builds isolated MCP arguments for initial and resumed turns', () => {
     const firstArgs = buildCodexArgs({
       mcpUrl: 'http://127.0.0.1:4173/mcp',
-      bearerToken: 'om_pat_test',
       model: 'gpt-5',
       effort: 'medium',
     });
@@ -283,14 +292,13 @@ describe('CodexCliAdapter stream parser and args', () => {
     assert.ok(firstArgs.includes('web_search="live"'));
     assert.ok(
       firstArgs.includes(
-        'mcp_servers={openmotion={url="http://127.0.0.1:4173/mcp",http_headers={Authorization="Bearer om_pat_test"},default_tools_approval_mode="approve"}}',
+        'mcp_servers={openmotion={url="http://127.0.0.1:4173/mcp",bearer_token_env_var="OPENMOTION_TURN_TOKEN",default_tools_approval_mode="approve"}}',
       ),
     );
     assert.equal(firstArgs.at(-1), '-');
 
     const resumeArgs = buildCodexArgs({
       mcpUrl: 'http://127.0.0.1:4173/mcp',
-      bearerToken: 'om_pat_test',
       cliSessionId: 'thread-abc',
       imagePaths: ['/tmp/shot.jpeg'],
     });

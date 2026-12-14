@@ -57,8 +57,9 @@ export interface LocalAgentAdapter {
 
 const EXTRA_BIN_DIRS = [
   path.join(os.homedir(), '.local', 'bin'),
-  '/opt/homebrew/bin',
-  '/usr/local/bin',
+  ...(process.platform === 'win32'
+    ? [path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'npm')]
+    : ['/opt/homebrew/bin', '/usr/local/bin']),
   path.join(os.homedir(), '.npm-global', 'bin'),
 ];
 
@@ -70,15 +71,29 @@ export function buildAugmentedPath(basePath = process.env.PATH ?? ''): string {
   return parts.join(path.delimiter);
 }
 
+export function windowsCliCandidates(bin: string, arch = process.arch): string[] {
+  const native = bin.endsWith('.exe') ? bin : `${bin}.exe`;
+  if (bin !== 'codex' || (arch !== 'x64' && arch !== 'arm64')) return [native];
+  const target = `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-pc-windows-msvc`;
+  const modules = 'node_modules/@openai';
+  const vendor = `${modules}/codex-win32-${arch}/vendor/${target}`;
+  const roots = [`${modules}/codex/${vendor}`, vendor, `${modules}/codex/vendor/${target}`];
+  return [native, ...roots.flatMap(root => [`${root}/bin/codex.exe`, `${root}/codex/codex.exe`])];
+}
+
 export async function resolveCliBinary(bin: string): Promise<string | null> {
   const dirs = buildAugmentedPath().split(path.delimiter).filter(Boolean);
+  const names = process.platform === 'win32' ? windowsCliCandidates(bin) : [bin];
   for (const dir of dirs) {
-    const candidate = path.join(dir, bin);
-    try {
-      await access(candidate, fsConstants.X_OK);
-      return candidate;
-    } catch {
-      // continue searching PATH
+    if (process.platform === 'win32' && !path.isAbsolute(dir)) continue;
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      try {
+        await access(candidate, fsConstants.X_OK);
+        return candidate;
+      } catch {
+        continue;
+      }
     }
   }
   return null;
@@ -87,6 +102,7 @@ export async function resolveCliBinary(bin: string): Promise<string | null> {
 export async function probeCliVersion(binPath: string): Promise<string | undefined> {
   const { stdout, stderr } = await execFileAsync(binPath, ['--version'], {
     timeout: 5000,
+    windowsHide: true,
     env: { ...process.env, PATH: buildAugmentedPath() },
   });
   const firstLine = (stdout || stderr)

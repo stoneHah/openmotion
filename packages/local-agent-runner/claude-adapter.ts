@@ -369,6 +369,7 @@ export async function runClaudeCompatibleTurn(
       const child = spawn(runtime.command, args, {
         cwd: input.cwd,
         env: childEnv,
+        windowsHide: true,
         shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],
       });

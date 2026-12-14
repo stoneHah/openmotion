@@ -10,8 +10,11 @@ import type { AgentStreamEvent } from '../../../../shared/local-agent-chat';
 import { invalidateHostCapabilities } from '../../utils/platformHost';
 import {
   abortLocalAgentRun,
+  canPickWorkBuddyLocation,
+  clearWorkBuddyLocation,
   fetchLocalAgentHistory,
   fetchLocalAgentStatus,
+  pickWorkBuddyLocation,
   resetLocalAgentThread,
   streamLocalAgentTurn,
 } from './localAgentClient';
@@ -33,6 +36,12 @@ function installDesktopLocalAgentBridge() {
     }
     if (capability === HOST_CAPABILITIES.LOCAL_AGENT && method === 'abortRun') {
       return hostOk({ runId: String(params?.runId ?? ''), aborted: true });
+    }
+    if (capability === HOST_CAPABILITIES.LOCAL_AGENT && method === 'pickWorkBuddyLocation') {
+      return hostOk({ canceled: false, path: '/custom/WorkBuddy/cli/bin/codebuddy' });
+    }
+    if (capability === HOST_CAPABILITIES.LOCAL_AGENT && method === 'clearWorkBuddyLocation') {
+      return hostOk({ cleared: true });
     }
     if (capability === HOST_CAPABILITIES.LOCAL_AGENT && method === 'startTurn') {
       const runId = String(params?.runId ?? '');
@@ -81,6 +90,8 @@ function installDesktopLocalAgentBridge() {
         'getWorkBuddySignIn',
         'startWorkBuddySignIn',
         'cancelWorkBuddySignIn',
+        'pickWorkBuddyLocation',
+        'clearWorkBuddyLocation',
       ],
       events: ['event'],
     },
@@ -212,6 +223,12 @@ describe('localAgentClient Desktop bridge orchestration', () => {
     expect(completeBody.status).toBe('completed');
 
     expect(await abortLocalAgentRun('run-desktop-1')).toBe(true);
+    expect(await canPickWorkBuddyLocation()).toBe(true);
+    expect(await pickWorkBuddyLocation()).toEqual({
+      canceled: false,
+      path: '/custom/WorkBuddy/cli/bin/codebuddy',
+    });
+    expect(await clearWorkBuddyLocation()).toEqual({ cleared: true });
   });
 
   it('falls back to /motion-api/local-agent when Desktop host bridge is absent', async () => {

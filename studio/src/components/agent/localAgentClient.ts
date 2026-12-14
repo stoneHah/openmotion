@@ -2,7 +2,9 @@ import {
   HOST_CAPABILITIES,
   type DesktopLocalAgentAbortRunResult,
   type DesktopLocalAgentAttachmentParam,
+  type DesktopLocalAgentClearWorkBuddyLocationResult,
   type DesktopLocalAgentGetActiveRunResult,
+  type DesktopLocalAgentPickWorkBuddyLocationResult,
   type DesktopLocalAgentStartTurnResult,
   type UniversalHostBridge,
 } from '../../../../shared/desktop-contract';
@@ -15,7 +17,7 @@ import type {
   WorkBuddySignInStatus,
 } from '../../../../shared/local-agent-chat';
 import type { RecalledMemorySummary } from '../../../../shared/memory';
-import { getDesktopHostBridge, hasHostCapability } from '../../utils/platformHost';
+import { getDesktopHostBridge, hasHostCapability, hasHostCapabilityMethod } from '../../utils/platformHost';
 
 const LEGACY_BASE = '/motion-api/local-agent';
 const BRIDGE_BASE = '/motion-api/agent-bridge';
@@ -110,6 +112,34 @@ export async function cancelWorkBuddySignIn(id: string): Promise<WorkBuddySignIn
     return invokeDesktopLocalAgent<WorkBuddySignInStatus>(bridge, 'cancelWorkBuddySignIn', { id });
   }
   return workBuddySignInRequest('POST', `/${encodeURIComponent(id)}/cancel`);
+}
+
+export async function canPickWorkBuddyLocation(): Promise<boolean> {
+  const bridge = getDesktopHostBridge();
+  if (!bridge) return false;
+  return hasHostCapabilityMethod(HOST_CAPABILITIES.LOCAL_AGENT, 'pickWorkBuddyLocation', '1.0.0', bridge);
+}
+
+export async function pickWorkBuddyLocation(): Promise<DesktopLocalAgentPickWorkBuddyLocationResult> {
+  const bridge = await resolveDesktopLocalAgentBridge();
+  if (!bridge) {
+    throw new Error('Selecting WorkBuddy location requires the desktop app.');
+  }
+  return invokeDesktopLocalAgent<DesktopLocalAgentPickWorkBuddyLocationResult>(
+    bridge,
+    'pickWorkBuddyLocation',
+  );
+}
+
+export async function clearWorkBuddyLocation(): Promise<DesktopLocalAgentClearWorkBuddyLocationResult> {
+  const bridge = await resolveDesktopLocalAgentBridge();
+  if (!bridge) {
+    throw new Error('Clearing WorkBuddy location requires the desktop app.');
+  }
+  return invokeDesktopLocalAgent<DesktopLocalAgentClearWorkBuddyLocationResult>(
+    bridge,
+    'clearWorkBuddyLocation',
+  );
 }
 
 async function readErrorMessage(response: Response): Promise<string> {

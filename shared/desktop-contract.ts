@@ -449,6 +449,15 @@ export type DesktopLocalAgentCancelWorkBuddySignInParams = {
   id: string;
 };
 
+export type DesktopLocalAgentPickWorkBuddyLocationResult = {
+  canceled: boolean;
+  path: string | null;
+};
+
+export type DesktopLocalAgentClearWorkBuddyLocationResult = {
+  cleared: boolean;
+};
+
 export function hostOk<T>(data: T): HostInvokeSuccess<T> {
   return { ok: true, data };
 }

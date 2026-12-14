@@ -8,6 +8,7 @@ export type DesktopPreferences = {
   hardwareAcceleration?: boolean;
   locale?: string;
   lastDownloadDir?: string;
+  workBuddyCliPath?: string;
 };
 
 export type DesktopPreferencesPatch = {
@@ -45,6 +46,13 @@ function sanitizePreferences(raw: unknown): DesktopPreferences {
     !/[\r\n\0]/.test(record.lastDownloadDir)
   ) {
     prefs.lastDownloadDir = record.lastDownloadDir.trim();
+  }
+  if (
+    typeof record.workBuddyCliPath === 'string' &&
+    record.workBuddyCliPath.trim().length > 0 &&
+    !/[\r\n\0]/.test(record.workBuddyCliPath)
+  ) {
+    prefs.workBuddyCliPath = record.workBuddyCliPath.trim();
   }
   return prefs;
 }

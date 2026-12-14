@@ -36,6 +36,7 @@ test('DesktopPreferencesStore persists, sanitizes, clears nulls, and resets keys
       hardwareAcceleration: false,
       locale: 'zh-CN',
       lastDownloadDir: '/tmp/exports',
+      workBuddyCliPath: '/opt/WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy',
     });
     const reloaded = readDesktopPreferences(filePath);
     assert.deepEqual(reloaded, {
@@ -44,10 +45,11 @@ test('DesktopPreferencesStore persists, sanitizes, clears nulls, and resets keys
       hardwareAcceleration: false,
       locale: 'zh-CN',
       lastDownloadDir: '/tmp/exports',
+      workBuddyCliPath: '/opt/WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy',
     });
 
     // Clearing via null removes the persisted key cleanly.
-    store.update({ locale: null, lastDownloadDir: null });
+    store.update({ locale: null, lastDownloadDir: null, workBuddyCliPath: null });
     assert.deepEqual(readDesktopPreferences(filePath), {
       confirmBeforeQuit: false,
       autoCheckUpdates: false,

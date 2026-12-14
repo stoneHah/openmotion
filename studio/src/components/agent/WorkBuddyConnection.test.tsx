@@ -31,6 +31,9 @@ describe('WorkBuddy first connection', () => {
     vi.spyOn(client, 'fetchWorkBuddySignIn').mockImplementation(async () => current);
     vi.spyOn(client, 'startWorkBuddySignIn').mockImplementation(async () => { current = pending; return current; });
     vi.spyOn(client, 'cancelWorkBuddySignIn').mockImplementation(async () => { current = { ...pending, status: 'cancelled' }; return current; });
+    vi.spyOn(client, 'canPickWorkBuddyLocation').mockResolvedValue(false);
+    vi.spyOn(client, 'pickWorkBuddyLocation').mockResolvedValue({ canceled: false, path: '/custom/WorkBuddy/cli/bin/codebuddy' });
+    vi.spyOn(client, 'clearWorkBuddyLocation').mockResolvedValue({ cleared: true });
     vi.spyOn(client, 'fetchLocalAgentStatus').mockResolvedValue({ enabled: true, defaultProvider: 'workbuddy', providers: [{ ...provider, authorization: 'connected', models: [{ id: 'balanced', label: 'Balanced' }] }] });
     vi.spyOn(platformHost, 'openExternalUrl').mockResolvedValue(undefined);
     useAgentPanelStore.setState({ status: null, loadingStatus: false, statusError: null });
@@ -42,13 +45,13 @@ describe('WorkBuddy first connection', () => {
     vi.restoreAllMocks();
   });
 
-  it('guides first-time sign-in, opens the official page and refreshes models after completion', async () => {
+  it('opens the official page on connect and refreshes models after completion', async () => {
     await render();
     expect(host.textContent).toContain('once on the WorkBuddy website');
     await act(async () => button('Connect WorkBuddy').click());
-    expect(host.textContent).toContain('Finish authorization in your browser');
-    await act(async () => button('Continue in browser').click());
+    expect(platformHost.openExternalUrl).toHaveBeenCalledTimes(1);
     expect(platformHost.openExternalUrl).toHaveBeenCalledWith(pending.url);
+    expect(host.textContent).toContain('Finish authorization in your browser');
     current = { ...pending, status: 'connected' };
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(client.fetchLocalAgentStatus).toHaveBeenCalledWith(true);
@@ -58,15 +61,20 @@ describe('WorkBuddy first connection', () => {
     expect(button('Reconnect WorkBuddy')).toBeTruthy();
   });
 
-  it('recovers a pending login on navigation, allows cancellation, and starts a fresh attempt', async () => {
+  it('recovers a pending login on navigation without auto-opening, allows reopening, cancellation, and a fresh attempt', async () => {
     current = pending;
     await render();
+    expect(platformHost.openExternalUrl).not.toHaveBeenCalled();
     expect(button('Continue in browser')).toBeTruthy();
+    await act(async () => button('Continue in browser').click());
+    expect(platformHost.openExternalUrl).toHaveBeenCalledTimes(1);
+    expect(platformHost.openExternalUrl).toHaveBeenCalledWith(pending.url);
     await act(async () => button('Cancel').click());
     expect(client.cancelWorkBuddySignIn).toHaveBeenCalledWith(pending.id);
     expect(button('Connect WorkBuddy')).toBeTruthy();
     await act(async () => button('Connect WorkBuddy').click());
     expect(client.startWorkBuddySignIn).toHaveBeenCalledOnce();
+    expect(platformHost.openExternalUrl).toHaveBeenCalledTimes(2);
   });
 
   it('recovers from a polling error without abandoning the pending browser link', async () => {
@@ -84,9 +92,11 @@ describe('WorkBuddy first connection', () => {
     await render();
     vi.mocked(client.startWorkBuddySignIn).mockRejectedValueOnce(new Error('upstream error'));
     await act(async () => button('Connect WorkBuddy').click());
+    expect(platformHost.openExternalUrl).not.toHaveBeenCalled();
     expect(button('Connect WorkBuddy').disabled).toBe(false);
     expect(document.body.textContent).toContain('Could not open WorkBuddy sign-in');
     await act(async () => button('Connect WorkBuddy').click());
+    expect(platformHost.openExternalUrl).toHaveBeenCalledWith(pending.url);
     current = { ...pending, status: 'expired' };
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(host.textContent).toContain('authorization expired');
@@ -110,5 +120,29 @@ describe('WorkBuddy first connection', () => {
     await act(async () => root.render(null));
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(client.fetchWorkBuddySignIn).toHaveBeenCalledTimes(calls);
+  });
+
+  it('allows picking, reporting invalid selection, and resetting a custom WorkBuddy location on desktop', async () => {
+    vi.mocked(client.canPickWorkBuddyLocation).mockResolvedValue(true);
+    await render({ ...provider, installed: false });
+    expect(button('Choose location')).toBeTruthy();
+
+    vi.mocked(client.pickWorkBuddyLocation).mockRejectedValueOnce(
+      new Error('The selected location does not contain a valid WorkBuddy installation.'),
+    );
+    await act(async () => button('Choose location').click());
+    expect(document.body.textContent).toContain('does not contain a valid WorkBuddy installation');
+    expect(client.fetchLocalAgentStatus).not.toHaveBeenCalled();
+
+    await act(async () => button('Choose location').click());
+    expect(client.pickWorkBuddyLocation).toHaveBeenCalledTimes(2);
+    expect(client.fetchLocalAgentStatus).toHaveBeenCalledWith(true);
+
+    await render({ ...provider, installed: true, customLocation: true, authorization: 'connected' });
+    expect(button('Change location')).toBeTruthy();
+    expect(button('Reset location')).toBeTruthy();
+    await act(async () => button('Reset location').click());
+    expect(client.clearWorkBuddyLocation).toHaveBeenCalledOnce();
+    expect(client.fetchLocalAgentStatus).toHaveBeenCalledTimes(2);
   });
 });

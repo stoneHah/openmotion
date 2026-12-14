@@ -1,8 +1,10 @@
-import { app, type BrowserWindow, dialog, nativeTheme } from 'electron';
+import { app, type BrowserWindow, dialog, nativeTheme, type OpenDialogOptions } from 'electron';
 import { existsSync, statSync } from 'node:fs';
+import path from 'node:path';
 import type { LocalAtomsRuntime } from '../../packages/local-atoms/index.ts';
 import {
   LocalAgentHostError,
+  validateWorkBuddyLocation,
   type DesktopLocalAgentHost,
 } from '../../packages/local-agent-runner/index.ts';
 import type { SignedConfigManager } from '../../packages/signed-config/index.ts';
@@ -538,6 +540,74 @@ export function registerDesktopCapabilities(deps: RegisterDesktopCapabilitiesDep
         } catch (error) {
           return mapLocalAgentError(error);
         }
+      },
+      pickWorkBuddyLocation: async () => {
+        const zh = deps.isZhAppLocale();
+        const currentPath = deps.desktopPrefs.get().workBuddyCliPath;
+        const mainWindow = deps.getMainWindow();
+        const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+        let defaultPath: string | undefined;
+        if (currentPath && existsSync(path.dirname(currentPath))) {
+          const appIndex = currentPath.toLowerCase().indexOf('.app');
+          defaultPath = appIndex !== -1
+            ? path.dirname(currentPath.slice(0, appIndex + 4))
+            : path.dirname(currentPath);
+        } else if (process.platform === 'darwin' && existsSync('/Applications')) {
+          defaultPath = '/Applications';
+        } else if (process.platform === 'win32') {
+          const candidates = [
+            process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs') : undefined,
+            process.env.ProgramFiles,
+          ];
+          defaultPath = candidates.find((dir): dir is string => Boolean(dir && existsSync(dir)));
+        }
+
+        const dialogOptions: OpenDialogOptions = process.platform === 'darwin'
+          ? {
+              title: zh ? '选择 WorkBuddy.app 或所在目录' : 'Select WorkBuddy.app or Folder',
+              ...(defaultPath ? { defaultPath } : {}),
+              properties: ['openFile', 'openDirectory'],
+            }
+          : process.platform === 'win32'
+            ? {
+                title: zh ? '选择 WorkBuddy.exe' : 'Select WorkBuddy.exe',
+                ...(defaultPath ? { defaultPath } : {}),
+                properties: ['openFile'],
+                filters: [
+                  { name: 'WorkBuddy (WorkBuddy.exe)', extensions: ['exe'] },
+                  { name: zh ? '所有文件' : 'All Files', extensions: ['*'] },
+                ],
+              }
+            : {
+                title: zh ? '选择 WorkBuddy 安装目录' : 'Select WorkBuddy Location',
+                ...(defaultPath ? { defaultPath } : {}),
+                properties: ['openDirectory'],
+              };
+
+        const result = parent
+          ? await dialog.showOpenDialog(parent, dialogOptions)
+          : await dialog.showOpenDialog(dialogOptions);
+        if (result.canceled || !result.filePaths[0]) {
+          return hostOk({ canceled: true, path: currentPath ?? null });
+        }
+
+        const selectedPath = result.filePaths[0].trim();
+        const resolvedLauncher = await validateWorkBuddyLocation(selectedPath);
+        if (!resolvedLauncher) {
+          return hostErr(
+            'INVALID_PARAMS',
+            'The selected location does not contain a valid WorkBuddy installation.',
+          );
+        }
+
+        deps.desktopPrefs.update({ workBuddyCliPath: resolvedLauncher });
+        await deps.localAgentHost.getStatus({ forceRefresh: true });
+        return hostOk({ canceled: false, path: resolvedLauncher });
+      },
+      clearWorkBuddyLocation: async () => {
+        deps.desktopPrefs.update({ workBuddyCliPath: null });
+        await deps.localAgentHost.getStatus({ forceRefresh: true });
+        return hostOk({ cleared: true });
       },
     }),
   );

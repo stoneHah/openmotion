@@ -78,6 +78,7 @@ async function probeCodexModels(binPath: string): Promise<LocalAgentModelOption[
   try {
     const { stdout } = await execFileAsync(binPath, ['debug', 'models'], {
       timeout: 5000,
+      windowsHide: true,
       maxBuffer: 10 * 1024 * 1024,
       env: { ...process.env, PATH: buildAugmentedPath() },
     });
@@ -109,7 +110,6 @@ function tomlQuote(value: string): string {
 
 export function buildCodexArgs(input: {
   mcpUrl: string;
-  bearerToken: string;
   cliSessionId?: string;
   model?: string;
   effort?: string;
@@ -130,7 +130,7 @@ export function buildCodexArgs(input: {
     // while scoping MCP servers to the ephemeral OpenMotion endpoint and pre-approving its tools
     // so non-interactive `codex exec` (approval_policy=never) can call open-world media/asset tools.
     '-c',
-    `mcp_servers={openmotion={url=${tomlQuote(input.mcpUrl)},http_headers={Authorization=${tomlQuote(`Bearer ${input.bearerToken}`)}},default_tools_approval_mode="approve"}}`,
+    `mcp_servers={openmotion={url=${tomlQuote(input.mcpUrl)},bearer_token_env_var="OPENMOTION_TURN_TOKEN",default_tools_approval_mode="approve"}}`,
   );
   if (input.model?.trim()) {
     args.push('-m', input.model.trim());
@@ -374,7 +374,6 @@ export class CodexCliAdapter implements LocalAgentAdapter {
 
     const args = buildCodexArgs({
       mcpUrl: input.mcp.mcpUrl,
-      bearerToken: input.mcp.bearerToken,
       cliSessionId: input.cliSessionId,
       model: input.model,
       effort: input.effort,
@@ -395,7 +394,9 @@ export class CodexCliAdapter implements LocalAgentAdapter {
         env: {
           ...process.env,
           PATH: buildAugmentedPath(),
+          OPENMOTION_TURN_TOKEN: input.mcp.bearerToken,
         },
+        windowsHide: true,
         shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],
       });

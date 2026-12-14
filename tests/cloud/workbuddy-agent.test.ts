@@ -5,6 +5,11 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { AgentStreamEvent } from '../../shared/local-agent-chat.ts';
 import { WorkBuddyCliAdapter } from '../../src/services/local-agent/workbuddy-adapter.ts';
+import {
+  validateWorkBuddyLocation,
+  workBuddyLauncherCandidatesFromLocation,
+  workBuddyWindowsLauncher,
+} from '../../packages/local-agent-runner/workbuddy-adapter.ts';
 import type { LocalAgentAdapterRunInput } from '../../src/services/local-agent/types.ts';
 import { saveWorkBuddyCredentials } from '../../src/services/local-agent/workbuddy-auth.ts';
 
@@ -69,6 +74,45 @@ describe('WorkBuddy bundled engine adapter', () => {
     });
   });
 
+  it('finds the bundled launcher on custom Windows drives without executing registry commands', () => {
+    const expected = String.raw`G:\Program Files\WorkBuddy\resources\app.asar.unpacked\cli\bin\codebuddy`;
+    assert.equal(workBuddyWindowsLauncher(String.raw`G:\Program Files\WorkBuddy\WorkBuddy.exe,0`), expected);
+    assert.equal(workBuddyWindowsLauncher(String.raw`"G:\Program Files\WorkBuddy\WorkBuddy.exe",0`), expected);
+    assert.equal(workBuddyWindowsLauncher(String.raw`\\server\share\WorkBuddy.exe`), undefined);
+    assert.equal(workBuddyWindowsLauncher(String.raw`C:\WorkBuddy.exe --arg`), undefined);
+  });
+
+  it('resolves and validates user-selected custom WorkBuddy installation locations', async () => {
+    const macExpected = '/Users/demo/Tools/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy';
+    assert.ok(workBuddyLauncherCandidatesFromLocation('/Users/demo/Tools/WorkBuddy.app', 'darwin').includes(macExpected));
+    assert.ok(workBuddyLauncherCandidatesFromLocation('/Users/demo/Tools', 'darwin').includes(macExpected));
+    assert.ok(workBuddyLauncherCandidatesFromLocation('/Users/demo/Tools/WorkBuddy.app/Contents/MacOS/WorkBuddy', 'darwin').includes(macExpected));
+    assert.equal(workBuddyLauncherCandidatesFromLocation('relative/WorkBuddy.app', 'darwin').length, 0);
+
+    const winExpected = String.raw`D:\Custom\WorkBuddy\resources\app.asar.unpacked\cli\bin\codebuddy`;
+    assert.ok(workBuddyLauncherCandidatesFromLocation(String.raw`D:\Custom\WorkBuddy\WorkBuddy.exe`, 'win32').includes(winExpected));
+    assert.ok(workBuddyLauncherCandidatesFromLocation(String.raw`D:\Custom\WorkBuddy`, 'win32').includes(winExpected));
+    assert.ok(workBuddyLauncherCandidatesFromLocation(String.raw`D:\Custom`, 'win32').includes(winExpected));
+    assert.equal(workBuddyLauncherCandidatesFromLocation(String.raw`\\server\share\WorkBuddy`, 'win32').length, 0);
+
+    await fixture(async (_adapter, root, env) => {
+      const expectedLauncher = path.join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy');
+      assert.equal(await validateWorkBuddyLocation(root, 'linux'), expectedLauncher);
+      assert.equal(await validateWorkBuddyLocation(expectedLauncher, process.platform), expectedLauncher);
+      assert.equal(await validateWorkBuddyLocation(path.join(root, 'account'), process.platform), null);
+
+      const customEnv = { ...env };
+      delete customEnv.WORKBUDDY_CLI_PATH;
+      const customAdapter = new WorkBuddyCliAdapter(customEnv, {
+        getCustomCliPath: () => expectedLauncher,
+      });
+      const status = await customAdapter.detect();
+      assert.equal(status.installed, true);
+      assert.equal(status.customLocation, true);
+      assert.equal(status.resolvedPath, expectedLauncher);
+    });
+  });
+
   it('uses private MCP config, streams tool results, resumes the selected session, and cleans up', async () => {
     await fixture(async (adapter, root) => {
       const events: AgentStreamEvent[] = [];
@@ -79,7 +123,10 @@ describe('WorkBuddy bundled engine adapter', () => {
       const capture = JSON.parse(await readFile(path.join(root, 'capture.json'), 'utf8'));
       assert.equal(capture.mode, 0o600);
       assert.equal(capture.mcp.mcpServers.openmotion.headers.Authorization, 'Bearer synthetic-workspace-token');
-      assert.equal(capture.args[capture.args.indexOf('--tools') + 1], '');
+      assert.equal(capture.args[capture.args.indexOf('--tools') + 1], 'WebSearch,WebFetch');
+      assert.deepEqual(capture.args.slice(capture.args.indexOf('--allowedTools') + 1, capture.args.indexOf('--tools')), [
+        'mcp__openmotion__*', 'WebSearch', 'WebFetch',
+      ]);
       assert.equal(capture.mcp.mcpServers.openmotion.defer_loading, false);
       assert.equal(capture.args[capture.args.indexOf('--setting-sources') + 1], 'none');
       assert.ok(capture.args.includes('--no-plugin-management'));
@@ -114,8 +161,10 @@ describe('WorkBuddy bundled engine adapter', () => {
       await adapter.runTurn(input(root, [], { imageFiles: [{ localPath, projectPath: 'assets/image.png', mimeType: 'image/png' }] }));
       const capture = JSON.parse(await readFile(path.join(root, 'capture.json'), 'utf8'));
       const allowedIndex = capture.args.indexOf('--allowedTools');
-      assert.deepEqual(capture.args.slice(allowedIndex + 1, allowedIndex + 3), ['mcp__openmotion__*', 'ViewImage']);
-      assert.equal(capture.args[capture.args.indexOf('--tools') + 1], 'ViewImage');
+      assert.deepEqual(capture.args.slice(allowedIndex + 1, capture.args.indexOf('--tools')), [
+        'mcp__openmotion__*', 'WebSearch', 'WebFetch', 'ViewImage',
+      ]);
+      assert.equal(capture.args[capture.args.indexOf('--tools') + 1], 'WebSearch,WebFetch,ViewImage');
       assert.equal(capture.args[capture.args.indexOf('--add-dir') + 1], path.dirname(localPath));
       assert.ok(capture.args[capture.args.indexOf('--') + 1].includes(localPath));
     });
