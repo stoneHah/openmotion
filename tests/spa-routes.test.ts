@@ -64,6 +64,7 @@ test('whitelisted SPA routes match while backend, missing asset, and source path
     '/brand-kit/mine',
     '/settings',
     '/settings/providers',
+    '/recharge',
     '/mcp-setup',
     '/templates',
     '/editor/project',
@@ -106,6 +107,7 @@ test('standalone SPA paths skip native Studio pre-launch while editor paths extr
   assert.equal(isStandaloneSpaPath('/cinema/text-to-video'), true);
   assert.equal(isStandaloneSpaPath('/design/prototype'), true);
   assert.equal(isStandaloneSpaPath('/settings/providers', '?project=project'), true);
+  assert.equal(isStandaloneSpaPath('/recharge', '?project=project'), true);
   assert.equal(isStandaloneSpaPath('/mcp-setup', '?project=project'), true);
   assert.equal(isStandaloneSpaPath('/model-hub/gemini-4', '?session=conversation'), true);
   assert.equal(isStandaloneSpaPath('/models/veo-3', '?session=conversation'), true);
@@ -178,6 +180,7 @@ test('unknown and incomplete routes are classified as 404 rather than editor rou
 
 test('spaPathnameToSearch maps semantic SPA pathnames to workspace query parameters', () => {
   assert.equal(spaPathnameToSearch('/settings/providers'), '?page=settings&section=providers');
+  assert.equal(spaPathnameToSearch('/recharge'), '?page=recharge');
   assert.equal(spaPathnameToSearch('/cinema/text-to-video'), '?page=cinema&scene=text-to-video');
   assert.equal(spaPathnameToSearch('/design/projects/d-1'), '?page=design&scene=projects&designProject=d-1');
   assert.equal(spaPathnameToSearch('/mcp-setup/claude', '?setup=manual'), '?setup=manual&page=mcp&host=claude');

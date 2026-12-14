@@ -308,15 +308,17 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
                     ? 'model_hub'
                     : page.designScene
                       ? 'design_scene'
-                      : page.studio
-                        ? 'creative_studio'
-                        : 'editor';
+                      : page.recharge
+                        ? 'recharge'
+                        : page.studio
+                          ? 'creative_studio'
+                          : 'editor';
     setObservabilityContext({
       projectId: projectId ?? null,
       sessionId: sessionId ?? null,
       page: activePage,
     });
-  }, [projectId, sessionId, settings, assetsOpen, skillsOpen, templatesPage, page.notFound, page.motion, page.explore, page.modelOverview, page.modelHub, page.designScene, page.studio]);
+  }, [projectId, sessionId, settings, assetsOpen, skillsOpen, templatesPage, page.notFound, page.motion, page.explore, page.modelOverview, page.modelHub, page.designScene, page.recharge, page.studio]);
   const editorActive = editorRoute && !connectionsOpen;
   const mobileEditorGate = phone && mobileViewport && editorRoute && !hostChrome;
   const desktopEditorVisible = editorRoute && !mobileEditorGate;
@@ -351,6 +353,13 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
           : section;
     navigatePage({ settings: resolvedSection, mcpInSettings: resolvedSection === 'mcp', assets: false, skills: false, templates: false },
       false, entry ? 'from-page' : undefined);
+  }, [navigatePage]);
+  const openRecharge = useCallback(() => {
+    navigatePage(
+      { recharge: true, settings: null, assets: false, skills: false, templates: false, mcpInSettings: false },
+      false,
+      'from-page',
+    );
   }, [navigatePage]);
   const applicationRef = useRef<HTMLDivElement>(null);
   const openHome = useCallback(() => {
@@ -851,6 +860,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         templatesOpen={Boolean(templatesPage && !settings)}
         openAsset={(assetId, assetVersion) => navigatePage({ assets: true, assetId, assetVersion, templates: false })}
         onCommunity={feed => navigatePage({ explore: true, community: feed.id, medium: null, templates: false })} onSkill={openSkill} currentPage={currentPage} trackingPage={navTrackingPage} onOpenPage={openPage} settings={visibleSettings} destination={templatesPage ? null : page.studio} soundTab={templatesPage ? null : page.soundTab ?? null} motionActive={!templatesPage && (videoStudioOnly ? page.motion : (page.motion || editorActive))}
+        rechargeActive={page.recharge}
+        openRecharge={openRecharge}
         designActive={designStudioEnabled && !templatesPage && Boolean(page.designScene)} cinemaActive={!templatesPage && page.cinemaLanding}
         scenarioActive={workflowsEnabled && !templatesPage && !settings ? (page.scenario ?? (page.scenarioHub ? 'hub' : null)) : null}
         onOpenScenario={workflowsEnabled ? (id, runId) => openScenario(id, runId) : undefined}

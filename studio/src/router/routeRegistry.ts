@@ -9,6 +9,7 @@ export type WorkspaceRouteId =
   | 'mcp'
   | 'brand-kit'
   | 'settings'
+  | 'recharge'
   | 'model-overview'
   | 'model-hub'
   | 'studio'
@@ -91,6 +92,13 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     standalone: true,
     trackingPage: 'settings',
     matches: page => Boolean(page.settings),
+  },
+  {
+    id: 'recharge',
+    keepAlive: false,
+    standalone: true,
+    trackingPage: 'settings',
+    matches: page => page.recharge,
   },
   {
     id: 'model-overview',
@@ -210,7 +218,7 @@ export function resolveNavTrackingPage(
 export function requiresWorkspaceAuthentication(page: WorkspacePage, context: WorkspaceRouteMatchContext): boolean {
   const { id } = resolveActiveWorkspaceRoute(page, context);
   if (id === 'settings') return page.settings !== 'help' && page.settings !== 'about';
-  return id === 'editor' || id === 'assets' || id === 'brand-kit' || (id === 'design' && Boolean(page.designProject));
+  return id === 'editor' || id === 'assets' || id === 'brand-kit' || id === 'recharge' || (id === 'design' && Boolean(page.designProject));
 }
 
 export function isWorkspacePageOpen(page: WorkspacePage, templatesPage: boolean): boolean {
@@ -228,6 +236,7 @@ export function isWorkspacePageOpen(page: WorkspacePage, templatesPage: boolean)
     || Boolean(page.scenario)
     || page.assets
     || page.skills
+    || page.recharge
     || Boolean(page.studio);
 }
 

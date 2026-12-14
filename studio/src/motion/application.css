@@ -244,7 +244,7 @@
 .om-account-credits-identity .om-avatar { width: 52px; height: 52px; flex: none; border-radius: var(--motion-radius-full); }
 .om-account-credits-copy { display: grid; gap: var(--motion-space-2); min-width: 0; }
 .om-account-credits-copy .om-eyebrow { margin: 0; }
-.om-account-credits-copy h1 { margin: 0; overflow-wrap: anywhere; font-size: var(--motion-text-section); line-height: var(--motion-leading-tight); }
+.om-account-credits-copy :is(h1, h2) { margin: 0; overflow-wrap: anywhere; font-size: var(--motion-text-section); line-height: var(--motion-leading-tight); }
 .om-account-credits-copy p:last-child { margin: 0; overflow-wrap: anywhere; font-size: var(--motion-text-sm); }
 .om-account-credits-actions { display: flex; align-items: center; gap: var(--motion-space-8); flex: none; }
 .om-account-credits-body { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--motion-space-24); padding-top: var(--motion-space-20); border-top: 1px solid var(--motion-border-subtle); }

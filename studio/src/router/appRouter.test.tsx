@@ -53,6 +53,7 @@ describe('createAppRouter semantic route handles', () => {
     ['/settings/general', true],
     ['/settings/appearance', true],
     ['/settings/mcp', true],
+    ['/recharge', true],
     ['/assets/asset-1?version=v1', true],
     ['/editor/project-1?session=s1#project/project-1?t=12', true],
   ])('keeps the guest access boundary for %s', (href, required) => {
@@ -93,6 +94,7 @@ describe('createAppRouter semantic route handles', () => {
     ['/brand-kit/mine', 'brand-kit', false, true],
     ['/settings', 'settings', false, true],
     ['/settings/providers', 'settings', false, true],
+    ['/recharge', 'recharge', false, true],
     ['/mcp-setup', 'mcp', false, true],
     ['/mcp-setup/claude', 'mcp', false, true],
     ['/templates', 'templates', false, true],

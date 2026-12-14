@@ -40,6 +40,22 @@ it('keeps MCP setup inside settings until a standalone destination is explicitly
   expect(readWorkspacePage(standalone.search, standalone.hash, standalone.pathname).mcpInSettings).toBe(false);
 });
 
+it('round-trips the standalone recharge page without leaking settings navigation state', () => {
+  const source = 'http://localhost/settings/subscription?embed=1#project/film';
+  const recharge = new URL(workspacePageHref(source, { recharge: true, settings: null }), source);
+  expect(recharge.pathname).toBe('/recharge');
+  expect(recharge.searchParams.has('section')).toBe(false);
+  expect(readWorkspacePage(recharge.search, recharge.hash, recharge.pathname)).toMatchObject({
+    recharge: true,
+    settings: null,
+    assets: false,
+  });
+  expect(isStandaloneSpaPath(recharge.pathname, recharge.search, recharge.hash)).toBe(true);
+  const settings = new URL(workspacePageHref(recharge.href, { settings: 'account' }), source);
+  expect(settings.pathname).toBe('/settings/account');
+  expect(readWorkspacePage(settings.search, settings.hash, settings.pathname).recharge).toBe(false);
+});
+
 it('round-trips the Black Friday collection and its selected Skill without leaking either into the regular library', () => {
   const origin = 'http://localhost/explore';
   const collection = new URL(workspacePageHref(origin, { templates: true, templateCollection: 'black-friday', skill: 'openmotion-sale-promo' }), origin);

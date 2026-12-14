@@ -28,6 +28,7 @@ import type { CreativePage } from './exploreTracking';
 import { AccountAvatar, BalanceMenuItem, isDisplayablePlan, planLabel, quotaShare } from './BalanceEntry';
 import balanceStyles from './BalanceEntry.module.css';
 import { PricingEntry } from './PricingEntry';
+import { RechargeEntry } from './RechargeEntry';
 import { WorkspaceResourceActions } from './WorkspaceResourceActions';
 import { WorkspaceSearch } from './WorkspaceSearch';
 import { preloadWorkspacePage } from '../router/lazyPages';
@@ -37,7 +38,7 @@ import { isVideoStudioOnlyMode } from '../../../shared/product-profile';
 const avatarSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const themeLabels = { light: 'Light', dark: 'Dark', system: 'System' } as const;
 
-export function ApplicationHeader({ settings, atExploreHome, onSkill, openAsset, onCommunity, openSettings, openMotion, openProjects, projectsActive, openTemplates, templatesOpen, ...navigation }: CreativeNavigationProps & {
+export function ApplicationHeader({ settings, atExploreHome, onSkill, openAsset, onCommunity, openSettings, openMotion, openProjects, projectsActive, openTemplates, templatesOpen, rechargeActive, openRecharge, ...navigation }: CreativeNavigationProps & {
   onSkill: (id: string) => void;
   atExploreHome: boolean;
   settings: SettingsSection | null;
@@ -47,6 +48,8 @@ export function ApplicationHeader({ settings, atExploreHome, onSkill, openAsset,
   projectsActive?: boolean;
   openTemplates?: (trigger?: HTMLElement) => void;
   templatesOpen?: boolean;
+  rechargeActive?: boolean;
+  openRecharge?: () => void;
   openAsset: (assetId: string, version: string) => void;
   onCommunity: (community: ExploreCommunity) => void;
 }) {
@@ -133,8 +136,9 @@ export function ApplicationHeader({ settings, atExploreHome, onSkill, openAsset,
           <PricingEntry trackingPage={navigation.trackingPage} />
         </>
       )}
+      {openRecharge && <RechargeEntry active={rechargeActive} onOpen={openRecharge} />}
       <ApplicationPreferencesMenu />
-      <ApplicationAccountMenu settings={settings} openSettings={openSettings} onSignOut={openHome} trackingPage={navigation.trackingPage} />
+      <ApplicationAccountMenu settings={settings} openSettings={openSettings} openRecharge={openRecharge} onSignOut={openHome} trackingPage={navigation.trackingPage} />
       {desktopChrome?.customWindowControls && desktopBridge && (
         <div className="om-desktop-window-controls" role="group" aria-label={t('Window controls')}>
           <IconButton
@@ -221,9 +225,10 @@ export function ApplicationPreferencesMenu() {
   );
 }
 
-export function ApplicationAccountMenu({ settings, openSettings, onSignOut, trackingPage }: {
+export function ApplicationAccountMenu({ settings, openSettings, openRecharge, onSignOut, trackingPage }: {
   settings: SettingsSection | null;
   openSettings: (section: SettingsSection) => void;
+  openRecharge?: () => void;
   onSignOut?: () => void;
   trackingPage?: CreativePage;
 }) {
@@ -354,6 +359,11 @@ export function ApplicationAccountMenu({ settings, openSettings, onSignOut, trac
       </MenuItem>
       {(balance !== null || share !== null) && (
         <BalanceMenuItem balance={balance} quota={quota} trackingPage={trackingPage} openUsage={() => openSettings('subscription')} />
+      )}
+      {openRecharge && (
+        <MenuItem onClick={openRecharge}>
+          <span className="om-menu-label"><RemixIcon name="bank-card-line" size={16} />{t('Top up')}</span>
+        </MenuItem>
       )}
       {hasPendingDesktopUpdate && updateState && (
         <>

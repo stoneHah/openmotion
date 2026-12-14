@@ -33,6 +33,7 @@ import {
   LazyModelOverview,
   LazyMotionStudioPage,
   LazyNotFoundPage,
+  LazyRechargePage,
   LazyScenarioHub,
   LazyScenarioWorkspace,
   LazySettingsCenter,
@@ -565,6 +566,12 @@ export function RouteViewport({
         )}
 
       {standaloneMcp && !templatesPage && <SettingsSurfaceBoundary>{mcpPage}</SettingsSurfaceBoundary>}
+
+      {page.recharge && !templatesPage && (
+        <SettingsSurfaceBoundary key="recharge">
+          <LazyRechargePage onBack={openHome} />
+        </SettingsSurfaceBoundary>
+      )}
 
       {visibleSettings === 'brand-kit' && brandKitEnabled ? (
         <SettingsSurfaceBoundary key="brand-kit">

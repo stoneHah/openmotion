@@ -47,11 +47,13 @@ export function AccountCreditsSummary({
   name,
   email,
   isDevMode,
+  headingLevel = 'h1',
 }: {
   signedIn: boolean;
   name?: string | null;
   email?: string | null;
   isDevMode: boolean;
+  headingLevel?: 'h1' | 'h2';
 }) {
   const { t, locale } = useI18n();
   const [summary, setSummary] = useState<AccountCreditsResponse | null>(null);
@@ -140,6 +142,7 @@ export function AccountCreditsSummary({
     : failed
       ? t('Credits are temporarily unavailable')
       : null;
+  const Heading = headingLevel;
 
   return (
     <section className="om-account-credits" data-dev-mode={isDevMode || undefined} aria-label={t('Account & credits')}>
@@ -148,7 +151,7 @@ export function AccountCreditsSummary({
           <span className="om-avatar"><RemixIcon name="user-3-line" size={24} /></span>
           <div className="om-account-credits-copy">
             <p className="om-eyebrow">{t('Account & credits')}</p>
-            <h1 className="om-title">{displayName}</h1>
+            <Heading className="om-title">{displayName}</Heading>
             <p className="om-muted">{secondary || t('Your creative workspace, connected.')}</p>
           </div>
         </div>

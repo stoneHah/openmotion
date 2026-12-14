@@ -37,6 +37,7 @@ Every workspace destination has a canonical semantic pathname. Do not add new `/
 | Workspace assets | `/assets` · `/assets/:id` | Optional `?version=...` on `/assets/:id`. |
 | Brand Kit | `/brand-kit` · `/brand-kit/:id` | Official collection, `mine`, `new`, or a saved kit ID. |
 | Settings center | `/settings/:section` (including `/settings/mcp`) | Optional `?provider=...` on `/settings/providers` and `?entry_from=...` while inside Settings. |
+| Recharge | `/recharge` | Standalone self-hosted top-up checkout with account credits, plans and order history; it does not render the Settings navigation. |
 | Standalone MCP setup | `/mcp-setup` · `/mcp-setup/:client` | Optional `?host=...&setup=manual&example=...`. Uses `/mcp-setup` because `/mcp` is reserved for the cloud Streamable HTTP MCP protocol endpoint. |
 | Motion Editor | `/editor/:projectId?session=...#project/:projectId?...` · `/editor` | Preserves `#project/<id>?v=&t=&tab=...` synchronized with the upstream timeline player. |
 

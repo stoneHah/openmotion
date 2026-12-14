@@ -23,6 +23,7 @@ export const LAZY_PAGE_MODULE_PATHS = [
   'motion/ModelOverview.tsx',
   'motion/ModelHub.tsx',
   'motion/SettingsCenter.tsx',
+  'motion/RechargePage.tsx',
   'motion/McpConnectionPage.tsx',
   'motion/BrandKitPage.tsx',
   'motion/ConnectionDialog.tsx',
@@ -45,6 +46,7 @@ export type LazyPageKey =
   | 'modelOverview'
   | 'modelHub'
   | 'settings'
+  | 'recharge'
   | 'mcp'
   | 'brandKit'
   | 'connectionDialog'
@@ -152,6 +154,10 @@ export const LazyModelHub = lazyPage('modelHub', () =>
 
 export const LazySettingsCenter = lazyPage('settings', () =>
   import('../motion/SettingsCenter').then(module => ({ default: module.SettingsCenter })),
+);
+
+export const LazyRechargePage = lazyPage('recharge', () =>
+  import('../motion/RechargePage').then(module => ({ default: module.RechargePage })),
 );
 
 export const LazyMcpConnectionPage = lazyPage('mcp', () =>

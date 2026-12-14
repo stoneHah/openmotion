@@ -1,0 +1,51 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--motion-space-6);
+  flex-shrink: 0;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 var(--motion-space-10);
+  border: 1px solid var(--motion-border);
+  border-radius: var(--motion-radius-step-9);
+  background: var(--motion-panel);
+  color: var(--motion-strong);
+  font-family: var(--motion-font-sans);
+  font-size: var(--motion-text-sm);
+  font-weight: var(--motion-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    color var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.trigger:hover {
+  border-color: var(--motion-border-strong);
+  background: var(--motion-hover);
+  color: var(--motion-strong);
+}
+
+.trigger[aria-current="page"] {
+  border-color: color-mix(in srgb, var(--motion-accent) 48%, var(--motion-border));
+  background: var(--motion-accent-soft);
+  color: var(--motion-accent);
+}
+
+.icon {
+  flex: none;
+  color: var(--motion-accent);
+}
+
+@container (max-width: 560px) {
+  .trigger {
+    padding: 0 var(--motion-space-8);
+  }
+
+  .label {
+    display: none;
+  }
+}
