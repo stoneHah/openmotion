@@ -159,6 +159,17 @@ const rawConfigSchema = z.object({
   LOCAL_AGENT_OPERATOR_OIDC_SUB: optionalNonEmptyString,
   LOCAL_AGENT_DEFAULT_PROVIDER: z.enum(['claude', 'codex', 'workbuddy']).default('claude'),
   LOCAL_AGENT_TURN_TIMEOUT_MS: z.coerce.number().int().min(10_000).max(1_800_000).default(600_000),
+
+  // Agent memory system & decoupled text embedding service
+  MEMORY_ENABLED: booleanEnv.default(true),
+  MEMORY_EXTRACTION_ENABLED: booleanEnv.default(true),
+  MEMORY_CORE_MAX_CHARS: z.coerce.number().int().min(1000).max(12_000).default(4500),
+  MEMORY_RECALL_TIMEOUT_MS: z.coerce.number().int().min(200).max(5000).default(1500),
+  EMBEDDING_BASE_URL: optionalUrl,
+  EMBEDDING_API_KEY: optionalNonEmptyString,
+  EMBEDDING_MODEL: optionalNonEmptyString,
+  EMBEDDING_DIMENSIONS: z.coerce.number().int().min(256).max(3072).default(1024),
+  NEW_API_MEMORY_MODEL: optionalNonEmptyString,
 });
 
 export type AppConfig = Omit<z.infer<typeof rawConfigSchema>, 'OPENDESIGN_CONSOLE_URL'> & {

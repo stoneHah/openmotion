@@ -7,6 +7,7 @@ import {
 import { cloudPhase1Tools, finalVideoTool } from '../../shared/phase1-tools.ts';
 import { VERSION } from '../../shared/version.ts';
 import type { AuthContext } from '../contracts/auth.ts';
+import type { MemoryService } from '../services/memory-service.ts';
 import {
   listCloudMcpResources,
   readCloudMcpResource,
@@ -33,6 +34,7 @@ export interface CreatePerRequestMcpServerOptions {
   sessionState: McpSessionState | null;
   dispatcher: McpToolDispatcher;
   publicOrigin: string;
+  memoryService?: Pick<MemoryService, 'buildCoreMemoryContext'>;
   templatePresentation?: McpTemplatePresentation | null;
   onBindSelection?: (selection: { projectId: string; sessionId: string }) => Promise<void> | void;
 }
@@ -149,7 +151,7 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
       {
         auth: options.auth,
         boundSessionId: options.sessionState?.boundSessionId,
-        boundProjectId: options.sessionState?.boundProjectId,
+        boundProjectId: options.sessionState?.boundProjectId ?? options.auth.embeddedProjectId,
         clientInfo: options.sessionState?.clientInfo,
         callerSurface: 'external_mcp',
         supportsMcpAppsUi: supportsUi,
@@ -177,6 +179,9 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
     const content = await readCloudMcpResource(request.params.uri, {
       templatePresentation,
       publicOrigin: options.publicOrigin,
+      auth: options.auth,
+      boundProjectId: options.sessionState?.boundProjectId ?? options.auth.embeddedProjectId,
+      memoryService: options.memoryService ?? options.dispatcher.getMemoryService(),
     });
     return { contents: [content] };
   });

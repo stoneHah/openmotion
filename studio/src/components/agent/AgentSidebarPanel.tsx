@@ -16,6 +16,9 @@ import {
   type LocalAgentEditorContext,
   type LocalAgentProviderStatus,
 } from '../../../../shared/local-agent-chat';
+import type { MemoryRecord, MemoryScope } from '../../../../shared/memory';
+import { StudioToastViewport } from '../StudioToastViewport';
+import { useToast } from '../../hooks/useToast';
 import { useI18n } from '../../i18n/I18n';
 import {
   ArrowClockwise,
@@ -24,7 +27,13 @@ import {
   Sparkle,
   Square,
 } from '../../icons/RemixIcons';
+import { useAccountSummary } from '../../motion/AccountSettings';
 import { AssetPicker } from '../../motion/AssetBrowser';
+import { createMemory, updateMemory } from '../../motion/memoryClient';
+import {
+  MemoryEditorModal,
+  type MemoryEditorSubmitValues,
+} from '../../motion/MemoryEditorModal';
 import { liveTime } from '../../player';
 import { resolveMediaPreviewUrl } from '../../player/components/thumbnailUtils';
 import { useAssetPreviewStore } from '../../utils/assetPreviewStore';
@@ -63,7 +72,9 @@ import {
 } from './InlineMentionEditor';
 import { AgentActivityPanel } from './AgentActivityPanel';
 import { AgentMarkdown } from './AgentMarkdown';
-import { useAgentPanelStore } from './agentPanelStore';
+import { AgentMemoryDrawer } from './AgentMemoryDrawer';
+import { AgentMemoryFeedbackPill } from './AgentMemoryFeedbackPill';
+import { registerProjectRefreshHandler, useAgentPanelStore } from './agentPanelStore';
 import './AgentSidebarPanel.css';
 
 const DEFAULT_MODEL_SENTINEL = '__default__';
@@ -223,10 +234,16 @@ function MessageItem({
   message,
   projectId,
   isStreaming,
+  onEditMemory,
+  onUndoMemoryEvent,
+  showToast,
 }: {
   message: LocalAgentChatMessage;
   projectId: string | null;
   isStreaming: boolean;
+  onEditMemory?: (memory: MemoryRecord) => void;
+  onUndoMemoryEvent?: (messageId: string, eventId: string) => Promise<void>;
+  showToast?: (message: string) => void;
 }) {
   const { locale, t } = useI18n();
   const isZh = locale.toLowerCase().startsWith('zh');
@@ -303,6 +320,22 @@ function MessageItem({
         </div>
       )}
 
+      {message.role === 'assistant' &&
+        ((message.recalledMemories && message.recalledMemories.length > 0) ||
+          (message.memoryEvents && message.memoryEvents.length > 0)) && (
+          <AgentMemoryFeedbackPill
+            recalledMemories={message.recalledMemories}
+            memoryEvents={message.memoryEvents}
+            onEditMemory={onEditMemory}
+            onUndoEvent={
+              onUndoMemoryEvent
+                ? (eventId) => onUndoMemoryEvent(message.id, eventId)
+                : undefined
+            }
+            showToast={showToast}
+          />
+        )}
+
       {message.aborted && <div className="om-agent-msg-status">{t('Stopped')}</div>}
       {message.error && <div className="om-agent-msg-error">{message.error}</div>}
     </div>
@@ -319,9 +352,29 @@ export function AgentSidebarPanel({
 }: AgentSidebarPanelProps) {
   const { t, locale } = useI18n();
   const isZh = locale.toLowerCase().startsWith('zh');
+  const localToast = useToast();
+  const emitToast = useCallback(
+    (message: string) => {
+      if (showToast) {
+        showToast(message);
+      } else {
+        localToast.showToast(message, 'info');
+      }
+    },
+    [showToast, localToast],
+  );
   const [segments, setSegments] = useState<ComposerSegment[]>([]);
   const [attachments, setAttachments] = useState<PendingAgentAttachment[]>([]);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+  const [memoryEditorState, setMemoryEditorState] = useState<{
+    readonly mode: 'create' | 'edit';
+    readonly scope: MemoryScope;
+    readonly memory?: MemoryRecord;
+  } | null>(null);
+  const [memoryEditorBusy, setMemoryEditorBusy] = useState(false);
+  const { account } = useAccountSummary({ eager: Boolean(memoryEditorState) });
+  const canWriteWorkspaceDirect =
+    account?.activeWorkspace?.role === 'owner' || account?.activeWorkspace?.role === 'admin';
   const [dragActive, setDragActive] = useState(false);
   const [uploading, setUploading] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -331,6 +384,22 @@ export function AgentSidebarPanel({
   const autoScrollRef = useRef(true);
   const attachmentsRef = useRef<PendingAgentAttachment[]>([]);
   attachmentsRef.current = attachments;
+  const mountedProjectRef = useRef<string | null>(projectId);
+  mountedProjectRef.current = projectId;
+
+  useEffect(() => {
+    mountedProjectRef.current = projectId;
+    if (!projectId || !onRefreshProject) {
+      return () => {
+        mountedProjectRef.current = null;
+      };
+    }
+    const unregister = registerProjectRefreshHandler(projectId, onRefreshProject);
+    return () => {
+      mountedProjectRef.current = null;
+      unregister();
+    };
+  }, [projectId, onRefreshProject]);
 
   const status = useAgentPanelStore((s) => s.status);
   const loadingStatus = useAgentPanelStore((s) => s.loadingStatus);
@@ -348,6 +417,8 @@ export function AgentSidebarPanel({
   const setModel = useAgentPanelStore((s) => s.setModel);
   const setMode = useAgentPanelStore((s) => s.setMode);
   const setIncludeContext = useAgentPanelStore((s) => s.setIncludeContext);
+  const setProjectUseMemory = useAgentPanelStore((s) => s.setProjectUseMemory);
+  const undoMessageMemoryEvent = useAgentPanelStore((s) => s.undoMessageMemoryEvent);
   const consumePendingPrompt = useAgentPanelStore((s) => s.consumePendingPrompt);
   const sendMessage = useAgentPanelStore((s) => s.sendMessage);
   const abortProjectRun = useAgentPanelStore((s) => s.abortProjectRun);
@@ -369,8 +440,69 @@ export function AgentSidebarPanel({
 
   const messages = projectState?.messages ?? [];
   const running = Boolean(projectState?.running);
+  const useMemory = projectState?.useMemory ?? true;
   const activeThreadId = projectState?.threads?.[provider];
   const busy = running || uploading;
+
+  const handleToggleUseMemory = useCallback(
+    (next: boolean) => {
+      if (!projectId) return;
+      setProjectUseMemory(projectId, next);
+    },
+    [projectId, setProjectUseMemory],
+  );
+
+  const handleSaveMemoryEditor = useCallback(
+    async (values: MemoryEditorSubmitValues) => {
+      if (!memoryEditorState || memoryEditorBusy) return;
+      setMemoryEditorBusy(true);
+      try {
+        if (memoryEditorState.mode === 'create') {
+          const created = await createMemory({
+            scope: values.scope,
+            ...(values.scope === 'project' && projectId ? { projectId } : {}),
+            category: values.category,
+            title: values.title,
+            content: values.content,
+            tags: values.tags,
+            linkedAssetIds: values.linkedAssetIds,
+            pinned: values.pinned,
+            importance: values.importance,
+          });
+          emitToast(
+            created.status === 'pending'
+              ? t('Workspace memory proposal submitted for admin review.')
+              : t('Memory saved.'),
+          );
+        } else if (memoryEditorState.memory) {
+          await updateMemory(memoryEditorState.memory.id, {
+            category: values.category,
+            title: values.title,
+            content: values.content,
+            tags: values.tags,
+            linkedAssetIds: values.linkedAssetIds,
+            pinned: values.pinned,
+            importance: values.importance,
+          });
+          emitToast(t('Memory updated.'));
+        }
+        setMemoryEditorState(null);
+      } catch (error) {
+        emitToast(error instanceof Error ? error.message : t('Could not save memory.'));
+      } finally {
+        setMemoryEditorBusy(false);
+      }
+    },
+    [memoryEditorState, memoryEditorBusy, projectId, emitToast, t],
+  );
+
+  const handleUndoMemoryEvent = useCallback(
+    async (messageId: string, eventId: string) => {
+      if (!projectId) return;
+      await undoMessageMemoryEvent(projectId, messageId, eventId);
+    },
+    [projectId, undoMessageMemoryEvent],
+  );
 
   const providerList: readonly LocalAgentProviderStatus[] = useMemo(
     () =>
@@ -550,7 +682,7 @@ export function AgentSidebarPanel({
             if (failedCount > 0) {
               showToast?.(t('Some attachments could not be uploaded.'));
             }
-            if (paths.length > 0) {
+            if (paths.length > 0 && mountedProjectRef.current === projectId) {
               onRefreshProject?.();
             }
             const inlineText = serializeComposerSegments(currentSegments, pathByAssetKey);
@@ -582,9 +714,6 @@ export function AgentSidebarPanel({
         prompt: finalPrompt,
         editorContext: buildEditorContext(),
         ...(uploadedPaths.length > 0 ? { attachmentPaths: uploadedPaths } : {}),
-        onToolsCompleted: () => {
-          onRefreshProject?.();
-        },
       });
     },
     [
@@ -707,6 +836,15 @@ export function AgentSidebarPanel({
               {activeThreadId ? t('Linked') : t('New')}
             </span>
           )}
+          <AgentMemoryDrawer
+            projectId={projectId}
+            useMemory={useMemory}
+            disabled={!projectId}
+            onToggleUseMemory={handleToggleUseMemory}
+            onCreateMemory={(scope) => setMemoryEditorState({ mode: 'create', scope })}
+            onEditMemory={(memory) => setMemoryEditorState({ mode: 'edit', scope: memory.scope, memory })}
+            showToast={emitToast}
+          />
           <Tooltip label={t('Refresh local Agent status')}>
             <IconButton
               type="button"
@@ -798,6 +936,11 @@ export function AgentSidebarPanel({
               message={message}
               projectId={projectId}
               isStreaming={running && index === messages.length - 1 && message.role === 'assistant'}
+              onEditMemory={(memory) =>
+                setMemoryEditorState({ mode: 'edit', scope: memory.scope, memory })
+              }
+              onUndoMemoryEvent={handleUndoMemoryEvent}
+              showToast={emitToast}
             />
           ))
         )}
@@ -815,6 +958,21 @@ export function AgentSidebarPanel({
             <span>{includeContext ? '●' : '○'}</span>
             <span>{contextLabel}</span>
           </Button>
+          {!useMemory && (
+            <Button
+              type="button"
+              variant="plain"
+              className="om-agent-memory-incognito-chip"
+              data-testid="agent-memory-paused-chip"
+              onClick={() => {
+                handleToggleUseMemory(true);
+                emitToast(t('Memory enabled for this chat.'));
+              }}
+            >
+              <RemixIcon name="eye-off-line" size={12} aria-hidden />
+              <span>{t('Memory paused')}</span>
+            </Button>
+          )}
         </div>
 
         <div
@@ -1045,6 +1203,22 @@ export function AgentSidebarPanel({
             setLibraryPickerOpen(false);
           }}
         />
+      )}
+      {memoryEditorState && (
+        <MemoryEditorModal
+          mode={memoryEditorState.mode}
+          initialScope={memoryEditorState.scope}
+          initialMemory={memoryEditorState.memory}
+          allowProjectScope={Boolean(projectId)}
+          canWriteWorkspaceDirect={canWriteWorkspaceDirect}
+          busy={memoryEditorBusy}
+          onClose={() => setMemoryEditorState(null)}
+          onSubmit={handleSaveMemoryEditor}
+        />
+      )}
+
+      {!showToast && (
+        <StudioToastViewport toasts={localToast.toasts} dismissToast={localToast.dismissToast} />
       )}
     </div>
   );

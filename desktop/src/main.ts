@@ -33,6 +33,7 @@ import {
   createLocalAtomsRuntime,
   createMacOsKeychainSecretStore,
 } from '../../packages/local-atoms/index.ts';
+import { DesktopLocalAgentHost } from '../../packages/local-agent-runner/index.ts';
 import { SignedConfigManager } from '../../packages/signed-config/index.ts';
 import {
   DesktopAuthHandoffManager,
@@ -687,6 +688,14 @@ const desktopSecretStore = createElectronSafeSecretStore({
     platform === 'darwin'
       ? createMacOsKeychainSecretStore()
       : createEncryptedFileSecretStore(path.join(dataDir, 'credentials.enc')),
+});
+
+const localAgentHost = new DesktopLocalAgentHost({
+  logger: {
+    warn: (message, meta) => {
+      logger.warn('main', `[local-agent] ${message}`, meta);
+    },
+  },
 });
 
 const atomsRuntime = createLocalAtomsRuntime({
@@ -1619,6 +1628,7 @@ function registerCapabilities(): void {
     desktopSentry,
     desktopPrefs,
     atomsRuntime,
+    localAgentHost,
     progressCoordinator,
     wakeLockManager,
     getMainWindow: () => mainWindow,
@@ -2469,6 +2479,7 @@ app.on('before-quit', event => {
   progressCoordinator.clearAll();
   flushMainWindowState();
   authHandoff.cancelLogin();
+  localAgentHost.abortAll();
   if (startupUpdateCheckTimer) {
     clearTimeout(startupUpdateCheckTimer);
     startupUpdateCheckTimer = null;
@@ -2491,6 +2502,8 @@ nativeTheme.on('updated', () => {
 
 void app.whenReady().then(async () => {
   appReadyAt = Date.now();
+  const iconPath = resolveIconPath();
+  if (platform === 'darwin' && iconPath) app.dock?.setIcon(iconPath);
   desktopSentry.addBreadcrumb({
     category: 'lifecycle',
     message: 'Electron app ready',

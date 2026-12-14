@@ -371,6 +371,21 @@ describe('platformHost universal bridge', () => {
     expect(installRes).toEqual({ ok: true, error: undefined });
   });
 
+  it('requires fresh authentication for interactive desktop sign-in even with an existing browser session', async () => {
+    const mock = createMockBridge();
+    window.__OPENMOTION_HOST__ = mock.bridge;
+    const returnTo = '/motion?session=existing#draft';
+    const loginUrl = `/auth/login?${new URLSearchParams({ returnTo, prompt: 'login', hook_id: 'header_signin' })}`;
+
+    await startDesktopBrowserLogin({ loginUrl, returnTo });
+
+    expect(mock.invokeMock).toHaveBeenCalledWith(HOST_CAPABILITIES.ACCOUNT, 'startBrowserLogin', {
+      loginUrl,
+      returnTo,
+      switchAccount: true,
+    });
+  });
+
   it('starts desktop browser login via account capability and refreshes billing once on window focus', async () => {
     const mock = createMockBridge({
       onInvoke: (capability, method) => {

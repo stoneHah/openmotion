@@ -1,0 +1,26 @@
+LXZH Motion desktop app icon — generation record
+
+Status: source artwork for generated desktop, page and bookmark icons.
+Tool: built-in image_gen, transparent_background=true.
+Style reference: Brand Identity Package (brand-identity-package), case 354.
+Product context: editable AI video and motion production, with humans and local Agents working in the same project.
+Brand palette: #00FF08, #087C62, #202322.
+Original-language generation prompts are preserved verbatim below.
+
+Initial generation prompt:
+用途：logo-brand。风格模板：Brand Identity Package（brand-identity-package，case 354），仅输出一枚独立的桌面应用图标。
+为 LXZH Motion 设计原创高品质桌面 App 图标。这是一款人与 AI Agent 协作的专业视频剪辑、动态设计和图像/视频/音频创作工作台。核心感受：创作、流动、精确、可信、好用。
+
+主体：用两到三段宽厚、切面干净的动态图形带，整合成一枚紧凑、清晰的抽象大写 M 徽记；M 的两侧峰形和中间低点必须一眼可读。形状像视频时间线片段经过精准剪接后，汇成连续向前的运动轨迹。右上方的一段形成简洁上扬动势，所有部分组成同一个整体，不增加分散的小装饰。只表达一个核心符号，不堆叠多种图案。主体有成熟桌面软件图标的雕塑感，正面为主、极轻微立体厚度，精致圆润倒角与清晰轮廓，材质为不透明的缎面涂层，克制高光，局部深绿色侧面表现层次。不要玻璃、透明塑料或强烈金属镜面。
+
+配色：以项目现有品牌绿 #00FF08 为明亮重点，主体使用品牌绿的自然明暗层次，阴影和侧面使用品牌资料中的深翡翠绿 #087C62；最多辅以极少量现有品牌炭黑 #202322。保持绿色纯净、有辨识度，不增加紫色/蓝色渐变、不使用彩虹。
+构图：1:1 正方形画布，目标 1024×1024。单一符号居中，占画布约 76%—80%，四周安全留白均衡。粗壮明确的轮廓和充分负空间，适合 macOS Dock、Windows 桌面与 32px/64px 小尺寸辨识。直接交付干净的图标资产，不画成展示海报或设备样机。
+背景与输出：真正透明的 RGBA PNG，图标外部和图形空隙处 alpha=0。不画背景，不画圆角方形底板，不画白色或黑色方块，不画棋盘格。光影仅存在于主体本身，不要地面和大范围投影，不要外围光晕。
+文字：完全无文字、无应用全名、无 LXZH 字样、无口号、无水印。
+避免：传统胶片齿孔、剪刀、摄像机、机器人脑袋、电路节点、星芒、廉价 AI 图标、细小漂浮碎片、复杂波形、现成品牌标志。结果必须是一个原创、简洁、轮廓优秀且可用的最终图标。
+
+Final edit prompt:
+修改这张 LXZH Motion 桌面 App 图标，只纠正符号结构与边缘质量，保留原图的品牌绿、深翡翠绿侧面、不透明缎面材质、圆润倒角、克制立体厚度和透明背景。
+当前符号像 N。必须改成一眼能认出的、均衡的抽象大写 M：一条粗壮绿带从左下端上升到左上峰，再下降至中间低点，再上升至右上峰，最后向下收束至右下端，完整清晰的两条外侧笔画与中央 V 形凹口。左右峰大致等高，外轮廓紧凑，右上方稍有向前的动势。以字体大写 M 的结构为基础，用剪辑片段/连续动态图形带的语言呈现，避免 N、对勾或折线图结构。
+主体正面为主，微弱厚度，不透明绿色面，阴影仅在主体自身。整体居中，画面宽高比为1:1，标记主体约占画布宽高的76%，四边留出均衡的12%左右空白，笔画粗壮，小尺寸可辨识。去掉边缘的绿色碎点和毛刺，轮廓光滑利落。
+只输出这一枚完整图标，不要文字，不要底板，不要背景，不要棋盘格，不要外围投影或光晕。真正RGBA透明PNG，外部与笔画之间空白的alpha=0。

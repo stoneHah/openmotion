@@ -6,6 +6,7 @@ import {
   blobGcJobSchemas,
   mediaGenerateJobSchemas,
   mediaIngestJobSchemas,
+  memoryExtractJobSchemas,
   renderExportJobSchemas,
   type BlobGcJobName,
   type BlobGcPayloadMap,
@@ -13,6 +14,8 @@ import {
   type MediaGeneratePayloadMap,
   type MediaIngestJobName,
   type MediaIngestPayloadMap,
+  type MemoryExtractJobName,
+  type MemoryExtractPayloadMap,
   type QueueName,
   type RenderExportJobName,
   type RenderExportPayloadMap,
@@ -44,6 +47,12 @@ export const QUEUE_DEFAULT_JOB_OPTIONS: Readonly<Record<QueueName, JobsOptions>>
     removeOnComplete: { age: 86_400, count: 200 },
     removeOnFail: { age: 86_400 * 7, count: 500 },
   },
+  [QUEUE_NAMES.memoryExtract]: {
+    attempts: 2,
+    backoff: { type: 'exponential', delay: 3_000 },
+    removeOnComplete: { age: 3_600, count: 1_000 },
+    removeOnFail: { age: 86_400, count: 1_000 },
+  },
 };
 
 export function validateMediaIngestPayload<K extends MediaIngestJobName>(
@@ -72,6 +81,18 @@ export function validateBlobGcPayload<K extends BlobGcJobName>(
   payload: unknown,
 ): BlobGcPayloadMap[K] {
   return blobGcJobSchemas[name].parse(payload) as BlobGcPayloadMap[K];
+}
+
+export function validateMemoryExtractPayload<K extends MemoryExtractJobName>(
+  name: K,
+  payload: unknown,
+): MemoryExtractPayloadMap[K] {
+  return memoryExtractJobSchemas[name].parse(payload) as MemoryExtractPayloadMap[K];
+}
+
+export function buildMemoryExtractJobId(projectId: string, runId: string): string {
+  // BullMQ v5 rejects custom jobIds containing ':'.
+  return `memext__${projectId}__${runId}`;
 }
 
 export function buildRenderThumbnailJobId(
@@ -171,6 +192,7 @@ export class QueueService {
   readonly mediaGenerate: Queue;
   readonly renderExport: Queue;
   readonly blobGc: Queue;
+  readonly memoryExtract: Queue;
   private readonly redisUrl: string;
   private readonly connection: Redis;
 
@@ -193,6 +215,10 @@ export class QueueService {
     this.blobGc = new Queue(QUEUE_NAMES.blobGc, {
       connection: this.connection,
       defaultJobOptions: QUEUE_DEFAULT_JOB_OPTIONS[QUEUE_NAMES.blobGc],
+    });
+    this.memoryExtract = new Queue(QUEUE_NAMES.memoryExtract, {
+      connection: this.connection,
+      defaultJobOptions: QUEUE_DEFAULT_JOB_OPTIONS[QUEUE_NAMES.memoryExtract],
     });
   }
 
@@ -331,6 +357,18 @@ export class QueueService {
     return this.blobGc.add(name, validated, options);
   }
 
+  async enqueueMemoryExtract(
+    payload: MemoryExtractPayloadMap['extract_turn_memories'],
+    options?: JobsOptions,
+  ) {
+    const validated = validateMemoryExtractPayload('extract_turn_memories', payload);
+    const jobId = options?.jobId ?? buildMemoryExtractJobId(validated.projectId, validated.runId);
+    return this.memoryExtract.add('extract_turn_memories', validated, {
+      ...options,
+      jobId,
+    });
+  }
+
   async scheduleBlobGcRepeatable(graceSeconds: number = DEFAULT_BLOB_GC_GRACE_SECONDS): Promise<void> {
     await this.blobGc.upsertJobScheduler(
       'text-revision-checkpoints', { every: 5_000 },
@@ -380,6 +418,7 @@ export class QueueService {
       this.mediaGenerate.close(),
       this.renderExport.close(),
       this.blobGc.close(),
+      this.memoryExtract.close(),
     ]);
     await this.connection.quit();
   }

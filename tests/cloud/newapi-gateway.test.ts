@@ -9,7 +9,7 @@ import {
   maskSecretPrefix,
   parseEncryptionKeyRing,
 } from '../../src/infra/secret-box.ts';
-import { createPlatformModelGateway, GatewayError } from '../../src/services/model-gateway.ts';
+import { createPlatformModelGateway, GatewayError, parseRetryAfterMs } from '../../src/services/model-gateway.ts';
 import {
   NewApiModelGateway,
   classifyNewApiModel,
@@ -915,6 +915,57 @@ describe('NewApiProvisioner & multi-tenant NewApiModelGateway', () => {
         assert.equal(err.code, 'insufficient_balance');
         assert.equal(err.retryable, false);
         assert.equal(err.message, '图片生成免费试用次数已用完，请联系商务顾问开通免费生图权限');
+        return true;
+      },
+    );
+  });
+
+  it('normalizes New API HTTP 429 generic new_api_error responses to rate_limited and parses Retry-After', async () => {
+    assert.equal(parseRetryAfterMs('15'), 15_000);
+    assert.equal(parseRetryAfterMs('Wed, 21 Oct 2026 07:28:10 GMT', Date.parse('Wed, 21 Oct 2026 07:28:00 GMT')), 10_000);
+    assert.equal(parseRetryAfterMs('invalid'), undefined);
+
+    const gateway = new NewApiModelGateway({
+      baseUrl: 'http://127.0.0.1:3000',
+      apiKey: 'sk-test',
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              type: 'new_api_error',
+              message: '当前分组上游负载已饱和，请稍后再试 (request id: req-429)',
+            },
+          }),
+          {
+            status: 429,
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '12',
+            },
+          },
+        ),
+    });
+
+    await assert.rejects(
+      () =>
+        gateway.submitTask(
+          { workspaceId: randomUUID() },
+          {
+            jobId: 'job-rate-limited',
+            modality: 'video',
+            mode: 'text-to-video',
+            modelId: 'metaso-minimax-h3',
+            prompt: 'Boiling dumplings',
+            parameters: { duration: 6 },
+            inputs: [],
+          },
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof GatewayError);
+        assert.equal(err.status, 429);
+        assert.equal(err.code, 'rate_limited');
+        assert.equal(err.retryable, true);
+        assert.equal(err.retryAfterMs, 12_000);
         return true;
       },
     );

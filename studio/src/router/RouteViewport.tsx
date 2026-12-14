@@ -3,6 +3,7 @@ import { Suspense, useCallback, useState, type ReactNode, type RefObject } from 
 import type { GameCard } from '../../../shared/game-contract';
 import { findTechniqueStudio, type CreativeStudio, type TechniqueStudio } from '../../../shared/studio-catalog';
 import { findScenario, type ScenarioId } from '../../../shared/scenarios';
+import { isVideoStudioOnlyMode } from '../../../shared/product-profile';
 import { Skeleton } from '../components/ui/Skeleton';
 import { useI18n } from '../i18n/I18n';
 import type { AssetDraft } from '../motion/AssetComposer';
@@ -177,10 +178,12 @@ export function RouteViewport({
   const workflowsEnabled = useCloudFeatureEnabled('workflows');
   const designStudioEnabled = useCloudFeatureEnabled('designStudio');
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
+  const videoStudioOnly = isVideoStudioOnlyMode();
   const { settings, assets: assetsOpen, skills: skillsOpen } = page;
+  const showExplore = page.explore && !templatesPage && !videoStudioOnly;
   const activeRoute = resolveActiveWorkspaceRoute(page, { templatesPage, standaloneMcp });
   const keepAliveVisited = useKeepAliveVisited(activeRoute.id, [
-    ...(page.explore && !templatesPage ? (['explore'] as const) : []),
+    ...(showExplore ? (['explore'] as const) : []),
     ...(assetsOpen && !settings && !templatesPage ? (['assets'] as const) : []),
   ]);
   const mcpPage = settings === 'mcp' && (
@@ -205,7 +208,7 @@ export function RouteViewport({
     <Suspense fallback={<RouteLoadingFallback />}>
       <KeepAliveSlot
         routeId="explore"
-        active={page.explore && !templatesPage}
+        active={showExplore}
         visited={keepAliveVisited}
         className="om-explore-host"
       >

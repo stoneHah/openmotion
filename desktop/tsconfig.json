@@ -20,7 +20,9 @@
     "../shared/engine-command-contract.ts",
     "../shared/desktop-auth-handoff.ts",
     "../shared/connect-script-protocol.ts",
+    "../shared/local-agent-chat.ts",
     "../packages/local-atoms/**/*.ts",
+    "../packages/local-agent-runner/**/*.ts",
     "../packages/signed-config/**/*.ts"
   ]
 }

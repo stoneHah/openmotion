@@ -7,8 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveDesktopChrome } from '../../shared/platform-host.ts';
 import {
   buildAppIconSvg,
-  buildLiquidGlassIconBundle,
-  LIQUID_GLASS_ICON_NAME,
+  buildDesktopIcons,
   packPngFramesAsIco,
 } from '../scripts/build-icons.mjs';
 import { DesktopLogger, redactDesktopText } from '../src/logger.ts';
@@ -510,42 +509,37 @@ test('splash.html uses single-play WebGL startup logo animation and thin-shell o
   );
 });
 
-test('buildAppIconSvg, buildLiquidGlassIconBundle, and packPngFramesAsIco produce valid multi-platform outputs', () => {
-  const brandSvg = path.resolve(desktopRoot, '..', 'packages', 'design-system', 'brand', 'loading-mark.svg');
-  const iconSvg = buildAppIconSvg(brandSvg);
+test('desktop icons preserve the colored transparent master in PNG, SVG, ICNS and multi-size ICO', () => {
+  const brandPng = path.resolve(desktopRoot, '..', 'packages', 'design-system', 'brand', 'app-icon.png');
+  const iconSvg = buildAppIconSvg(brandPng);
   assert.match(iconSvg, /viewBox="0 0 1024 1024"/);
-  assert.match(iconSvg, /#444238/);
-  assert.match(iconSvg, /#141208/);
-  assert.match(iconSvg, /#ffffff/);
-  assert.equal(iconSvg.includes('#00e608'), false, 'Converged OpenDesign desktop icon must use monochrome white mark instead of neon green');
-  assert.equal(iconSvg.includes('#00ff08'), false, 'Converged OpenDesign desktop icon must omit green radial aura');
+  assert.equal(iconSvg.match(/href="data:image\/png;base64,([^"]+)"/)?.[1], readFileSync(brandPng).toString('base64'));
+  assert.doesNotMatch(iconSvg, /<rect|<filter/, 'No backing tile or shadow may replace the transparent silhouette.');
 
-  const tmpIconDir = path.join(os.tmpdir(), `om-liquid-glass-test-${Date.now()}`, `${LIQUID_GLASS_ICON_NAME}.icon`);
+  const tmpIconDir = path.join(os.tmpdir(), `om-transparent-icon-test-${Date.now()}`);
   try {
-    const { iconDir, iconManifest } = buildLiquidGlassIconBundle(brandSvg, tmpIconDir);
-    assert.ok(existsSync(path.join(iconDir, 'icon.json')));
-    assert.ok(existsSync(path.join(iconDir, 'Assets', 'sheen.svg')));
-    assert.ok(existsSync(path.join(iconDir, 'Assets', 'ring.svg')));
-    assert.ok(existsSync(path.join(iconDir, 'Assets', 'arrow.svg')));
-    assert.equal(
-      readFileSync(path.join(iconDir, 'Assets', 'arrow.svg'), 'utf8').includes('#00e608'),
-      false,
-      'Liquid Glass arrow layer must be monochrome white/silver',
-    );
-    assert.equal(iconManifest['supported-platforms']?.squares, 'shared');
-    assert.ok(Array.isArray(iconManifest['fill-specializations']));
-    assert.ok(iconManifest['fill-specializations'].some(spec => spec.appearance === 'dark'));
-    assert.ok(iconManifest['fill-specializations'].some(spec => spec.appearance === 'tinted'));
-    const glassGroup = iconManifest.groups.find(group => group.specular === true);
-    assert.ok(glassGroup);
-    assert.ok(glassGroup.layers.every(layer => layer.glass === true));
+    mkdirSync(tmpIconDir, { recursive: true });
+    writeFileSync(path.join(tmpIconDir, 'Assets.car'), 'stale catalog');
+    const icons = buildDesktopIcons({ outDir: tmpIconDir });
+    assert.deepEqual(readFileSync(icons.iconPng), readFileSync(brandPng));
+    assert.equal(existsSync(path.join(tmpIconDir, 'Assets.car')), false);
+    if (process.platform === 'darwin') assert.equal(readFileSync(icons.iconIcns).subarray(0, 4).toString(), 'icns');
+    const ico = readFileSync(icons.iconIco);
+    assert.equal(ico.readUInt16LE(4), 6);
+    for (const [i, size] of [16, 32, 48, 64, 128, 256].entries()) {
+      const entry = 6 + i * 16;
+      assert.equal(ico[entry], size === 256 ? 0 : size);
+      const offset = ico.readUInt32LE(entry + 12);
+      assert.equal(ico.readUInt32BE(offset + 16), size);
+      assert.equal(ico.readUInt32BE(offset + 20), size);
+      assert.equal(ico[offset + 25], 6, 'ICO frames must retain RGBA transparency.');
+    }
   } finally {
-    rmSync(path.dirname(tmpIconDir), { recursive: true, force: true });
+    rmSync(tmpIconDir, { recursive: true, force: true });
   }
 
   const builderConfig = readFileSync(path.join(desktopRoot, 'electron-builder.yml'), 'utf8');
-  assert.match(builderConfig, /CFBundleIconName:\s*AppIcon/);
-  assert.match(builderConfig, /-\s*Assets\.car/);
+  assert.doesNotMatch(builderConfig, /CFBundleIconName|Assets\.car/);
 
   const fakePng16 = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
   const fakePng256 = Buffer.from([137, 80, 78, 71, 5, 6, 7, 8, 9]);

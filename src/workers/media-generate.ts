@@ -100,6 +100,75 @@ export interface PlatformModelGateway {
     ctx: GatewayCallContext,
     output: GatewayTaskOutput,
   ): Promise<ReadableStream<Uint8Array>>;
+  completeJson?<T = Record<string, unknown>>(
+    ctx: GatewayCallContext,
+    input: {
+      readonly systemPrompt: string;
+      readonly userPrompt: string;
+      readonly modelId?: string;
+      readonly temperature?: number;
+      readonly maxTokens?: number;
+    },
+  ): Promise<{ readonly data: T; readonly model: string }>;
+}
+
+export interface MediaGenerateRateLimitState {
+  readonly attempt: number;
+  readonly firstAtMs: number;
+}
+
+export interface MediaGenerateRateLimitRetryConfig {
+  readonly enabled: boolean;
+  readonly baseDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly maxRetries?: number;
+  readonly maxWaitMs?: number;
+  readonly random?: () => number;
+}
+
+export interface MediaGenerateRateLimitedDelayedResult {
+  readonly jobId: string;
+  readonly state: 'queued';
+  readonly status: 'rate_limited_delayed';
+  readonly delayMs: number;
+  readonly rateLimitState: MediaGenerateRateLimitState;
+  readonly [key: string]: unknown;
+}
+
+export function isMediaGenerateRateLimitedDelayedResult(
+  value: unknown,
+): value is MediaGenerateRateLimitedDelayedResult {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  const state = record.rateLimitState as Record<string, unknown> | undefined;
+  return (
+    record.status === 'rate_limited_delayed' &&
+    record.state === 'queued' &&
+    typeof record.jobId === 'string' &&
+    typeof record.delayMs === 'number' &&
+    Number.isFinite(record.delayMs) &&
+    record.delayMs > 0 &&
+    Boolean(state) &&
+    typeof state?.attempt === 'number' &&
+    typeof state?.firstAtMs === 'number'
+  );
+}
+
+export function isPreSubmitRateLimitError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    status?: unknown;
+    code?: unknown;
+    retryable?: unknown;
+    outcomeUnknown?: unknown;
+  };
+  if (candidate.outcomeUnknown === true || candidate.retryable === false) {
+    return false;
+  }
+  if (candidate.status === 429) {
+    return true;
+  }
+  return candidate.code === 'rate_limited' || candidate.code === 'tier_limit_exceeded';
 }
 
 export interface MediaGenerateDeps {
@@ -112,6 +181,8 @@ export interface MediaGenerateDeps {
   readonly cloudTracking?: CloudTrackingHandle;
   readonly pollIntervalMs?: number;
   readonly maxPollMs?: number;
+  readonly rateLimitState?: MediaGenerateRateLimitState;
+  readonly rateLimitRetry?: MediaGenerateRateLimitRetryConfig;
   readonly tmpBaseDir?: string;
   readonly probeMedia?: (filePath: string, modality: AssetModality) => Promise<ProbedMediaInfo>;
   readonly generateThumbnailBuffer?: (
@@ -154,6 +225,61 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_MAX_POLL_MS = 15 * 60_000;
 const MAX_TRANSIENT_POLL_ERRORS = 5;
 const BLOB_GC_RETRY_MAX = 5;
+const DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 10_000;
+const DEFAULT_RATE_LIMIT_MAX_DELAY_MS = 30_000;
+const DEFAULT_RATE_LIMIT_MAX_RETRY_AFTER_MS = 60_000;
+const DEFAULT_RATE_LIMIT_MAX_RETRIES = 30;
+const DEFAULT_RATE_LIMIT_MAX_WAIT_MS = 10 * 60_000;
+
+export function planPreSubmitRateLimitRetry(params: {
+  readonly priorState?: MediaGenerateRateLimitState;
+  readonly config?: MediaGenerateRateLimitRetryConfig;
+  readonly retryAfterMs?: number;
+  readonly deadlineAt?: Date | null;
+  readonly nowMs?: number;
+}): { readonly delayMs: number; readonly nextState: MediaGenerateRateLimitState } | null {
+  const { priorState, config, retryAfterMs, deadlineAt } = params;
+  if (!config?.enabled) return null;
+  const nowMs = params.nowMs ?? Date.now();
+  const baseDelayMs = Math.max(1, config.baseDelayMs ?? DEFAULT_RATE_LIMIT_BASE_DELAY_MS);
+  const maxDelayMs = Math.max(baseDelayMs, config.maxDelayMs ?? DEFAULT_RATE_LIMIT_MAX_DELAY_MS);
+  const maxRetries = Math.max(0, config.maxRetries ?? DEFAULT_RATE_LIMIT_MAX_RETRIES);
+  const maxWaitMs = Math.max(0, config.maxWaitMs ?? DEFAULT_RATE_LIMIT_MAX_WAIT_MS);
+  const random = config.random ?? Math.random;
+
+  const priorAttempt = priorState && Number.isFinite(priorState.attempt) && priorState.attempt > 0
+    ? Math.floor(priorState.attempt)
+    : 0;
+  const firstAtMs = priorState && Number.isFinite(priorState.firstAtMs) && priorState.firstAtMs > 0
+    ? priorState.firstAtMs
+    : nowMs;
+  const nextAttempt = priorAttempt + 1;
+  if (nextAttempt > maxRetries) return null;
+
+  const expDelay = Math.min(maxDelayMs, Math.round(baseDelayMs * Math.pow(1.5, priorAttempt)));
+  const rawRand = random();
+  const clampedRand = Number.isFinite(rawRand) ? Math.min(1, Math.max(0, rawRand)) : 0.5;
+  const jitterFactor = 0.8 + clampedRand * 0.4;
+  let delayMs = Math.max(1, Math.round(expDelay * jitterFactor));
+
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    const maxRetryAfterMs = Math.max(maxDelayMs, DEFAULT_RATE_LIMIT_MAX_RETRY_AFTER_MS);
+    const boundedRetryAfter = Math.min(Math.max(Math.ceil(retryAfterMs), baseDelayMs), maxRetryAfterMs);
+    delayMs = Math.max(delayMs, boundedRetryAfter);
+  }
+
+  const elapsedMs = Math.max(0, nowMs - firstAtMs);
+  if (elapsedMs + delayMs > maxWaitMs) return null;
+  if (deadlineAt && nowMs + delayMs >= deadlineAt.getTime()) return null;
+
+  return {
+    delayMs,
+    nextState: {
+      attempt: nextAttempt,
+      firstAtMs,
+    },
+  };
+}
 
 function parseGenerationInput(raw: Record<string, unknown>): ParsedGenerationInput {
   const modalityRaw = raw.modality;
@@ -435,33 +561,125 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         : null);
 
     if (!remoteId) {
-      await publishProgress('running', 'uploading', 10);
-      const uploadedInputs: GatewayUploadedInput[] = [];
-      for (const [index, ref] of spec.references.entries()) {
-        abortController.signal.throwIfAborted();
-        const refKey = workspaceBlobKey(workspaceId, ref.sha256);
-        const bytes = await deps.storage.getObjectBuffer(refKey, MAX_MEDIA_BYTES);
-        const uploaded = await deps.gateway.uploadReference(callCtx, {
-          bytes,
-          mimeType: ref.mimeType,
-          idempotencyKey: `${jobId}-upload-${index}`,
-        });
-        uploadedInputs.push({
-          remoteAssetId: uploaded.remoteAssetId,
-          ...(ref.role ? { role: ref.role } : {}),
-        });
-      }
+      let submitted: { remoteTaskId: string };
+      try {
+        await publishProgress('running', 'uploading', 10);
+        const uploadedInputs: GatewayUploadedInput[] = [];
+        for (const [index, ref] of spec.references.entries()) {
+          abortController.signal.throwIfAborted();
+          const refKey = workspaceBlobKey(workspaceId, ref.sha256);
+          const bytes = await deps.storage.getObjectBuffer(refKey, MAX_MEDIA_BYTES);
+          const uploaded = await deps.gateway.uploadReference(callCtx, {
+            bytes,
+            mimeType: ref.mimeType,
+            idempotencyKey: `${jobId}-upload-${index}`,
+          });
+          uploadedInputs.push({
+            remoteAssetId: uploaded.remoteAssetId,
+            ...(ref.role ? { role: ref.role } : {}),
+          });
+        }
 
-      await publishProgress('running', 'submitting', 20);
-      const submitted = await deps.gateway.submitTask(callCtx, {
-        jobId,
-        modality: spec.modality,
-        mode: spec.mode,
-        modelId: spec.modelId,
-        prompt: spec.prompt,
-        parameters: spec.parameters,
-        inputs: uploadedInputs,
-      });
+        await publishProgress('running', 'submitting', 20);
+        submitted = await deps.gateway.submitTask(callCtx, {
+          jobId,
+          modality: spec.modality,
+          mode: spec.mode,
+          modelId: spec.modelId,
+          prompt: spec.prompt,
+          parameters: spec.parameters,
+          inputs: uploadedInputs,
+        });
+      } catch (submitErr) {
+        const retryAfterMs =
+          submitErr && typeof submitErr === 'object' && typeof (submitErr as { retryAfterMs?: unknown }).retryAfterMs === 'number'
+            ? (submitErr as { retryAfterMs: number }).retryAfterMs
+            : undefined;
+        const delayPlan =
+          !abortController.signal.aborted && isPreSubmitRateLimitError(submitErr)
+            ? planPreSubmitRateLimitRetry({
+                priorState: deps.rateLimitState,
+                config: deps.rateLimitRetry,
+                retryAfterMs,
+                deadlineAt: claimedJob.deadlineAt,
+              })
+            : null;
+        if (!delayPlan) {
+          throw submitErr;
+        }
+
+        const delayNow = new Date();
+        const releasedRows = await deps.db
+          .update(jobs)
+          .set(
+            asUpdate(jobs, {
+              state: 'queued',
+              stage: 'rate_limited_waiting',
+              progress: 0,
+              workerId: null,
+              claimToken: null,
+              startedAt: null,
+              updatedAt: delayNow,
+            }),
+          )
+          .where(
+            and(
+              eq(jobs.id, jobId),
+              eq(jobs.workspaceId, workspaceId),
+              eq(jobs.claimToken, claimToken),
+              eq(jobs.state, 'running'),
+            ),
+          )
+          .returning({ id: jobs.id });
+
+        if (releasedRows.length === 0) {
+          const updatedCancelled = await deps.db
+            .update(jobs)
+            .set(
+              asUpdate(jobs, {
+                state: 'cancelled',
+                stage: 'cancelled',
+                savePending: false,
+                terminalAt: delayNow,
+                updatedAt: delayNow,
+              }),
+            )
+            .where(
+              and(
+                eq(jobs.id, jobId),
+                eq(jobs.workspaceId, workspaceId),
+                eq(jobs.claimToken, claimToken),
+                eq(jobs.state, 'cancelling'),
+              ),
+            )
+            .returning({ id: jobs.id });
+          if (updatedCancelled.length > 0) {
+            await publishProgress('cancelled', 'cancelled', 0);
+            emitMediaResult('cancelled', 0);
+            terminalHandled = true;
+            return { jobId, state: 'cancelled' };
+          }
+          throw new Error('CLAIM_TOKEN_LOST');
+        }
+
+        deps.logger.warn('Upstream rate limit during media submission; delaying job for retry', {
+          jobId,
+          workspaceId,
+          modelId: spec.modelId,
+          attempt: delayPlan.nextState.attempt,
+          delayMs: delayPlan.delayMs,
+          errorMessage: submitErr instanceof Error ? submitErr.message : String(submitErr),
+        });
+        await publishProgress('queued', 'rate_limited_waiting', 0);
+        terminalHandled = true;
+        return {
+          jobId,
+          state: 'queued',
+          status: 'rate_limited_delayed',
+          delayMs: delayPlan.delayMs,
+          rateLimitState: delayPlan.nextState,
+        } satisfies MediaGenerateRateLimitedDelayedResult;
+      }
 
       remoteId = submitted.remoteTaskId;
 

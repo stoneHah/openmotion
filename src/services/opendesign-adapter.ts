@@ -18,6 +18,7 @@ import {
   GatewayError,
   buildGatewayPollError,
   normalizeGatewayErrorMessage,
+  parseRetryAfterMs,
   type GatewayBillingSummary,
   type GatewayCallContext,
   type GatewaySubmitInput,
@@ -335,6 +336,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       throw new GatewayError(code, normalizeGatewayErrorMessage(code, response.status), {
         status: response.status,
         retryable: parsedErr.retryable ?? (response.status === 429 || response.status >= 500),
+        retryAfterMs: response.status === 429 ? parseRetryAfterMs(response.headers.get('retry-after')) : undefined,
       });
     }
 

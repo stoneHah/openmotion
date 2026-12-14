@@ -677,12 +677,21 @@ export function createCachedFontFetch(
 }
 
 async function applyDeterministicFonts(html: string, options: BundlePreviewOptions): Promise<string> {
-  if (options.skipDeterministicFonts) return html;
+  // Interactive Studio preview renders in the user's browser and must not stall on
+  // unreachable Google Fonts or inline multi-megabyte CJK woff2 subsets (e.g. 38 MB
+  // for Noto Sans SC). Reserve deterministic font inlining for capture/export bundles
+  // unless a caller explicitly sets skipDeterministicFonts: false.
+  if (options.skipDeterministicFonts ?? !options.capture) return html;
   const fetchImpl = createCachedFontFetch(options.fontCssCache, options.fetchImpl);
   const embedOptions: InjectDeterministicFontFacesOptions = {
     allowSystemFontCapture: false,
     failClosedFontFetch: false,
     fetchImpl,
+    fontFetchRetryPolicy: {
+      maxAttempts: 1,
+      attemptTimeoutMs: 3_000,
+      maxElapsedMs: 6_000,
+    },
   };
   try {
     return await injectDeterministicFontFaces(html, embedOptions);
@@ -828,6 +837,64 @@ async function applyStudioPreviewAugmentations(
 }
 
 /**
+ * HyperFrames `compileTimingAttrs` stamps `data-start="0"` onto any `<video>` or `<audio>`
+ * lacking its own `data-start` attribute—it does NOT inherit timing from an enclosing
+ * `<div class="clip" data-start="9.4" data-duration="1.8">` or `<section data-start="...">`.
+ * Copy the nearest non-composition timed ancestor's timing attributes onto untimed media
+ * elements so preview, timeline, and export schedule them in their intended window.
+ */
+export function inheritWrapperTimingForMedia(html: string): string {
+  if (!/<(?:video|audio)\b/i.test(html) || !/\bdata-start\s*=/i.test(html)) {
+    return html;
+  }
+  const doc = parseHTMLContent(html);
+  let changed = false;
+
+  const visitRoot = (root: ParentNode) => {
+    for (const media of root.querySelectorAll('video, audio')) {
+      if (
+        media.hasAttribute('data-start') ||
+        media.hasAttribute('data-duration') ||
+        media.hasAttribute('data-end')
+      ) {
+        continue;
+      }
+      let wrapper: Element | null = media.parentElement;
+      while (wrapper) {
+        if (wrapper.hasAttribute('data-composition-id') || wrapper.hasAttribute('data-composition-src')) {
+          wrapper = null;
+          break;
+        }
+        if (wrapper.hasAttribute('data-start')) {
+          break;
+        }
+        wrapper = wrapper.parentElement;
+      }
+      if (!wrapper) continue;
+      const start = wrapper.getAttribute('data-start');
+      if (start === null || !start.trim()) continue;
+      media.setAttribute('data-start', start);
+      const duration = wrapper.getAttribute('data-duration');
+      if (duration !== null && duration.trim()) {
+        media.setAttribute('data-duration', duration);
+      }
+      const end = wrapper.getAttribute('data-end');
+      if (end !== null && end.trim()) {
+        media.setAttribute('data-end', end);
+      }
+      changed = true;
+    }
+    for (const tpl of root.querySelectorAll('template')) {
+      const content = (tpl as HTMLTemplateElement).content;
+      if (content) visitRoot(content);
+    }
+  };
+
+  visitRoot(doc);
+  return changed ? doc.toString() : html;
+}
+
+/**
  * Pure in-memory equivalent of `@hyperframes/core`'s `bundleToSingleHtml` + Studio preview
  * augmentations. Performs ZERO local filesystem reads or writes.
  */
@@ -858,7 +925,7 @@ export async function bundlePreviewInMemory(
   }
 
   // Stamp deterministic data-hf-id attributes in memory, then compile timing attributes purely in memory.
-  const stampedHtml = ensureHfIds(entryHtml);
+  const stampedHtml = ensureHfIds(inheritWrapperTimingForMedia(entryHtml));
   const compiledResult = compileTimingAttrs(stampedHtml);
   const compiledHtml = compiledResult.html;
 
@@ -914,7 +981,7 @@ export async function bundlePreviewInMemory(
       htmlSources?.add(resolved);
       const html = project.readText(resolved);
       if (options.bridgeOrigin && !options.capture && html !== null) smallMountedSources.add(resolved);
-      return html === null ? null : scopeNestedSources(project, resolved, sourceDir, ensureHfIds(html));
+      return html === null ? null : scopeNestedSources(project, resolved, sourceDir, ensureHfIds(inheritWrapperTimingForMedia(html)));
     },
     parseHtml: html => {
       const doc = parseHTMLContent(html);
@@ -1132,7 +1199,7 @@ export async function buildSubCompositionHtmlInMemory(
   const runtimeUrl = options.runtimeUrl ?? '/api/runtime.js';
   const baseHref = options.baseHref ?? `/api/projects/${encodeURIComponent(project.projectId)}/preview/`;
   const gsapBaseUrl = resolvePreviewGsapBaseUrl(options.gsapBaseUrl);
-  const stamped = ensureHfIds(rawComp);
+  const stamped = ensureHfIds(inheritWrapperTimingForMedia(rawComp));
 
   let compHeadContent = '';
   let rewrittenContent = stamped;

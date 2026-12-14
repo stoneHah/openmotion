@@ -33,6 +33,16 @@ import {
   gatewayCallContextFromAuth,
   type PlatformModelGateway,
 } from '../services/model-gateway.ts';
+import {
+  isMemoryCategory,
+  isMemoryScope,
+  isMemoryStatus,
+  type MemoryCategory,
+  type MemoryScope,
+  type MemoryStatus,
+} from '../../shared/memory.ts';
+import type { MemorySearchService } from '../services/memory-search-service.ts';
+import type { MemoryService } from '../services/memory-service.ts';
 import type { CloudImportAssetsService } from './import-assets.ts';
 import {
   TEMPLATE_PRESENTATION_TOOL_NAME,
@@ -87,6 +97,8 @@ export interface McpDomainPorts {
   };
   importAssets?: CloudImportAssetsService;
   gateway?: PlatformModelGateway;
+  memory?: MemoryService;
+  memorySearch?: MemorySearchService;
   getWorkspaceDefaultModels?: (workspaceId: string) => Promise<Record<string, string | undefined>>;
 }
 
@@ -624,6 +636,13 @@ export class McpToolDispatcher {
 
       case 'openmotion_create_project': {
         requireToolScopes(auth, ['projects:write']);
+        if (auth.embeddedProjectId) {
+          throw new CloudError(
+            'INVALID_ARGUMENT',
+            `Embedded Studio Agent is bound to active project "${auth.embeddedProjectId}". Do not create another project with openmotion_create_project — inspect and edit project "${auth.embeddedProjectId}" directly using openmotion_get_project and openmotion_edit_project (and use openmotion_manage_project with action="rename" if it still has a placeholder title like "Untitled Project").`,
+            { status: 400, applied: false },
+          );
+        }
         if (!this.ports.projects) {
           throw new CloudError('SERVICE_UNAVAILABLE', 'Project service is not wired', { status: 503, applied: false });
         }
@@ -808,6 +827,10 @@ export class McpToolDispatcher {
       case 'openmotion_assets_use':
       case 'openmotion_assets': {
         return this.handleAssetsUse(auth, args, name === 'openmotion_assets');
+      }
+
+      case 'openmotion_memory': {
+        return this.handleMemoryTool(auth, args, ctx);
       }
 
       default:
@@ -1013,5 +1036,169 @@ export class McpToolDispatcher {
       });
     }
     return this.ports.assets.handleAssetsUse(auth, args, { compatAlias });
+  }
+
+  getMemoryService(): MemoryService | undefined {
+    return this.ports.memory;
+  }
+
+  private async handleMemoryTool(
+    auth: AuthContext,
+    args: Record<string, unknown>,
+    ctx: McpDispatchContext,
+  ): Promise<Record<string, unknown>> {
+    requireToolScopes(auth, []);
+    if (!this.ports.memory) {
+      throw new CloudError('SERVICE_UNAVAILABLE', 'Agent memory service is not wired', {
+        status: 503,
+        applied: false,
+      });
+    }
+
+    const action = String(args.action ?? '');
+    const explicitProjectId =
+      typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : undefined;
+    const effectiveProjectId = explicitProjectId ?? ctx.boundProjectId;
+
+    if (action === 'list' || action === 'search') {
+      const rawScope = args.scope;
+      const scope: MemoryScope | 'all' | undefined =
+        rawScope === 'all' || isMemoryScope(rawScope) ? rawScope : undefined;
+      const rawCategory = args.category;
+      const category: MemoryCategory | undefined = isMemoryCategory(rawCategory) ? rawCategory : undefined;
+      const rawStatus = args.status;
+      const status: MemoryStatus | 'all' | undefined =
+        rawStatus === 'all' || isMemoryStatus(rawStatus) ? rawStatus : undefined;
+      const projectIdForQuery =
+        scope === 'project' || !scope || scope === 'all' ? effectiveProjectId : undefined;
+
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      if (action === 'search' && query && (!status || status === 'active') && this.ports.memorySearch) {
+        const searchResult = await this.ports.memorySearch.searchMemories(auth, {
+          query,
+          ...(scope ? { scope } : {}),
+          ...(projectIdForQuery ? { projectId: projectIdForQuery } : {}),
+          ...(category ? { category } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        });
+        return {
+          action,
+          items: searchResult.items.map((hit) => hit.memory),
+          total: searchResult.items.length,
+          mode: searchResult.mode,
+          ...(searchResult.degradedReason ? { degradedReason: searchResult.degradedReason } : {}),
+        };
+      }
+
+      const result = await this.ports.memory.listMemories(auth, {
+        ...(scope ? { scope } : {}),
+        ...(projectIdForQuery ? { projectId: projectIdForQuery } : {}),
+        ...(category ? { category } : {}),
+        ...(status ? { status } : {}),
+        ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
+        ...(query ? { query } : {}),
+        ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+      });
+      return {
+        action,
+        ...result,
+      };
+    }
+
+    if (action === 'save' || action === 'propose') {
+      const explicitScope = isMemoryScope(args.scope) ? args.scope : undefined;
+      const explicitCategory = isMemoryCategory(args.category) ? args.category : undefined;
+      const scope: MemoryScope =
+        action === 'propose'
+          ? 'workspace'
+          : explicitScope ??
+            (explicitCategory === 'project_decision' && effectiveProjectId ? 'project' : 'user');
+      const category: MemoryCategory =
+        explicitCategory ??
+        (scope === 'project' ? 'project_decision' : scope === 'workspace' ? 'brand' : 'preference');
+
+      if (typeof args.title !== 'string' || !args.title.trim()) {
+        throw new CloudError('INVALID_ARGUMENT', 'title is required when saving memory.', {
+          status: 400,
+          applied: false,
+        });
+      }
+      if (typeof args.content !== 'string' || !args.content.trim()) {
+        throw new CloudError('INVALID_ARGUMENT', 'content is required when saving memory.', {
+          status: 400,
+          applied: false,
+        });
+      }
+
+      const memory = await this.ports.memory.createMemory(auth, {
+        scope,
+        projectId: scope === 'project' ? effectiveProjectId : undefined,
+        category,
+        title: args.title,
+        content: args.content,
+        tags: Array.isArray(args.tags) ? (args.tags as string[]) : undefined,
+        linkedAssetIds: Array.isArray(args.linkedAssetIds)
+          ? (args.linkedAssetIds as string[])
+          : undefined,
+        pinned: typeof args.pinned === 'boolean' ? args.pinned : undefined,
+        importance: typeof args.importance === 'number' ? args.importance : undefined,
+        source: 'agent_tool',
+        proposeOnly: action === 'propose',
+      });
+
+      return {
+        action,
+        memory,
+        status: memory.status,
+        ...(memory.status === 'pending'
+          ? {
+              notice:
+                'Submitted as a pending workspace memory proposal awaiting team owner/admin approval.',
+            }
+          : {}),
+      };
+    }
+
+    if (action === 'update') {
+      const memoryId = typeof args.memoryId === 'string' ? args.memoryId.trim() : '';
+      if (!memoryId) {
+        throw new CloudError('INVALID_ARGUMENT', 'memoryId is required for action=update.', {
+          status: 400,
+          applied: false,
+        });
+      }
+      const patchStatus =
+        args.status === 'active' || args.status === 'disabled' ? args.status : undefined;
+      const memory = await this.ports.memory.updateMemory(auth, memoryId, {
+        ...(isMemoryCategory(args.category) ? { category: args.category } : {}),
+        ...(typeof args.title === 'string' ? { title: args.title } : {}),
+        ...(typeof args.content === 'string' ? { content: args.content } : {}),
+        ...(Array.isArray(args.tags) ? { tags: args.tags as string[] } : {}),
+        ...(Array.isArray(args.linkedAssetIds)
+          ? { linkedAssetIds: args.linkedAssetIds as string[] }
+          : {}),
+        ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
+        ...(typeof args.importance === 'number' ? { importance: args.importance } : {}),
+        ...(patchStatus ? { status: patchStatus } : {}),
+      });
+      return { action, memory };
+    }
+
+    if (action === 'delete') {
+      const memoryId = typeof args.memoryId === 'string' ? args.memoryId.trim() : '';
+      if (!memoryId) {
+        throw new CloudError('INVALID_ARGUMENT', 'memoryId is required for action=delete.', {
+          status: 400,
+          applied: false,
+        });
+      }
+      const result = await this.ports.memory.deleteMemory(auth, memoryId);
+      return { action, ...result };
+    }
+
+    throw new CloudError('INVALID_ARGUMENT', `Unsupported openmotion_memory action '${action}'.`, {
+      status: 400,
+      applied: false,
+    });
   }
 }

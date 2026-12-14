@@ -234,9 +234,7 @@ button, input, select, textarea { font-family: inherit; }
 .motion-composition-placeholder-mark {
   width: 20px;
   height: 20px;
-  background: currentColor;
-  -webkit-mask: url('../../../packages/design-system/brand/loading-mark.svg') center / contain no-repeat;
-  mask: url('../../../packages/design-system/brand/loading-mark.svg') center / contain no-repeat;
+  background: url('../../../packages/design-system/brand/loading-mark.svg') center / contain no-repeat;
 }
 
 :root[data-motion-ui] .hf-od-floating-surface.motion-speed-menu { background: var(--motion-raised); border: 0; outline: none; box-shadow: var(--motion-shadow-sm); }

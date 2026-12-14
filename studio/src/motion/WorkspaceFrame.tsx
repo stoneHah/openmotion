@@ -392,7 +392,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   useEffect(() => {
     if (!isHiddenNonVideoRoute) return;
     navigatePage({ motion: true, assets: false, skills: false, settings: null, templates: false }, true);
-  }, [isHiddenNonVideoRoute, navigatePage]);
+  }, [isHiddenNonVideoRoute, routerLocation.pathname, navigatePage]);
   const closeSettings = () => {
     const settingsSource = workspaceSettingsSource();
     if (!settingsSource || !restoreWorkspaceSource(settingsSource)) openHome();

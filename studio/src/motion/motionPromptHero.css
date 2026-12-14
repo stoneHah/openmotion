@@ -1,7 +1,7 @@
 .om-motion-prompt-hero {
   position: relative;
   isolation: isolate;
-  width: min(100%, 920px);
+  width: min(100%, 1040px);
   margin-inline: auto;
   padding-block: clamp(var(--motion-space-32), 5.5vw, var(--motion-space-64)) var(--motion-space-32);
   display: flex;
@@ -136,36 +136,41 @@
 }
 
 .om-motion-composer-card {
-  width: min(100%, 720px);
+  width: min(100%, 880px);
   display: flex;
   flex-direction: column;
-  gap: var(--motion-space-12);
-  padding: var(--motion-space-18) var(--motion-space-18) var(--motion-space-12);
-  background: var(--motion-panel);
-  border: 1px solid var(--motion-border);
-  border-radius: var(--motion-radius-xl);
-  box-shadow: var(--motion-shadow-md);
+  gap: var(--motion-space-14);
+  padding: var(--motion-space-20) var(--motion-space-20) var(--motion-space-14);
+  background: var(--motion-raised);
+  border: 1.5px solid color-mix(in srgb, var(--motion-strong) 24%, var(--motion-border-strong));
+  border-radius: var(--motion-radius-step-14);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--motion-strong) 4%, transparent),
+    var(--motion-shadow-lg);
   transition:
     border-color var(--motion-duration-fast) var(--motion-ease-out),
     box-shadow var(--motion-duration-fast) var(--motion-ease-out);
 }
 
 .om-motion-composer-card:hover {
-  border-color: var(--motion-border-strong);
+  border-color: color-mix(in srgb, var(--motion-accent) 44%, var(--motion-strong));
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--motion-accent) 9%, transparent),
+    var(--motion-shadow-lg);
 }
 
 .om-motion-composer-card:focus-within {
-  border-color: color-mix(in srgb, var(--motion-accent) 48%, var(--motion-border-strong));
+  border-color: var(--motion-accent);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--motion-accent) 14%, transparent),
-    var(--motion-shadow-md);
+    0 0 0 4px color-mix(in srgb, var(--motion-accent) 16%, transparent),
+    var(--motion-shadow-lg);
 }
 
 .om-motion-composer-card[data-drag-active="true"] {
   border-color: var(--motion-accent);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--motion-accent) 18%, transparent),
-    var(--motion-shadow-md);
+    0 0 0 4px color-mix(in srgb, var(--motion-accent) 22%, transparent),
+    var(--motion-shadow-lg);
 }
 
 .om-motion-attachment-list {
@@ -178,7 +183,7 @@
   width: 100%;
   height: auto;
   field-sizing: content;
-  min-block-size: 3lh;
+  min-block-size: 3.5lh;
   max-block-size: 8lh;
   margin: 0;
   padding: var(--motion-space-2) var(--motion-space-4);
@@ -192,7 +197,7 @@
 }
 
 .om-motion-composer-textarea::placeholder {
-  color: var(--motion-placeholder);
+  color: var(--motion-dim);
 }
 
 .om-motion-composer-textarea:focus,
@@ -208,8 +213,8 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--motion-space-12);
-  padding-top: var(--motion-space-6);
-  border-top: 1px solid var(--motion-border-subtle);
+  padding-top: var(--motion-space-8);
+  border-top: 1px solid var(--motion-border);
 }
 
 .om-motion-composer-tools {
@@ -311,7 +316,7 @@
 }
 
 .om-motion-prompt-chips {
-  width: min(100%, 740px);
+  width: min(100%, 880px);
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -325,7 +330,7 @@
   height: var(--motion-control-sm);
   padding: 0 var(--motion-space-12);
   border-radius: var(--motion-radius-full);
-  border: 1px solid var(--motion-border-subtle);
+  border: 1px solid var(--motion-border);
   background: var(--motion-workspace);
   color: var(--motion-muted);
   font-size: var(--motion-text-sm);

@@ -10,7 +10,11 @@ import {
   STUDIO_MOTION_PATH,
   createStudioMotionRenderBodyScript,
 } from '@hyperframes/studio-server/studio-motion-render-script';
-import { htmlHasGsapCore, htmlUsesGsapCore } from '../studio/engine/preview-bundler.ts';
+import {
+  htmlHasGsapCore,
+  htmlUsesGsapCore,
+  inheritWrapperTimingForMedia,
+} from '../studio/engine/preview-bundler.ts';
 
 export { STUDIO_MANUAL_EDITS_PATH, STUDIO_MOTION_PATH };
 
@@ -327,7 +331,8 @@ export async function injectStudioRenderParityIntoHydratedDir(
         })
       : { html: originalHtml, injectedManualEdits: false, injectedStudioMotion: false };
 
-  let nextHtml = injected.html;
+  let nextHtml = inheritWrapperTimingForMedia(injected.html);
+  const propagatedMediaTiming = nextHtml !== injected.html;
   let injectedGsap = false;
   if (htmlUsesGsapCore(nextHtml) && !htmlHasGsapCore(nextHtml)) {
     const destGsapPath = path.join(resolvedRoot, EPHEMERAL_VENDOR_GSAP_FILENAME);
@@ -343,7 +348,7 @@ export async function injectStudioRenderParityIntoHydratedDir(
     }
   }
 
-  if (injected.injectedManualEdits || injected.injectedStudioMotion || injectedGsap) {
+  if (injected.injectedManualEdits || injected.injectedStudioMotion || injectedGsap || propagatedMediaTiming) {
     await writeFile(entryFullPath, nextHtml, 'utf8');
   }
 

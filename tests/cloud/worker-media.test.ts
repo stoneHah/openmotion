@@ -64,10 +64,15 @@ import {
   sweepExpiredUploads,
   sweepUnreferencedBlobs,
 } from '../../src/workers/blob-gc.ts';
+import { DelayedError } from 'bullmq';
+import { GatewayError } from '../../src/services/model-gateway.ts';
 import {
+  isMediaGenerateRateLimitedDelayedResult,
+  planPreSubmitRateLimitRetry,
   processMediaGenerateJob,
   type PlatformModelGateway,
 } from '../../src/workers/media-generate.ts';
+import { runMediaGenerateQueueJob } from '../../src/workers/worker.ts';
 import {
   AsyncSemaphore,
   type MediaIngestDeps,
@@ -1216,6 +1221,310 @@ describe('worker-media: media-generate (remote_id persisted BEFORE polling + res
       assert.equal(settledFailed.length, 1);
       assert.equal(settledFailed[0].errorCode, 'audio_outcome_unknown');
       assert.equal(settledFailed[0].remoteTerminal, true);
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('requeues pre-submit 429 rate-limited jobs with backoff and respects retry budget, cancellation, and non-429 fail-fast', async () => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'om-worker-gen-429-'));
+    try {
+      const storage = new InMemoryStorage();
+      const baseJobRow = (claimToken: string, extra: Record<string, unknown> = {}) => ({
+        id: JID_A,
+        workspaceId: WID_A,
+        projectId: null,
+        state: 'running',
+        claimToken,
+        remoteId: null,
+        deadlineAt: null,
+        inputPayload: {
+          modality: 'video',
+          mode: 'text-to-video',
+          modelId: 'metaso-minimax-h3',
+          prompt: 'Dumplings boiling in steam',
+          parameters: { duration: 6 },
+          assetName: 'Dumplings',
+        },
+        ...extra,
+      });
+
+      // 1. Pre-submit 429 releases PG row back to queued + emits queued progress + respects Retry-After
+      const delayDbUpdates: Array<Record<string, unknown>> = [];
+      const delayEvents: Array<Record<string, unknown>> = [];
+      const delayDb = createFakeDb({
+        onUpdate(table, values) {
+          const v = values as Record<string, unknown>;
+          if (table === jobs && typeof v.claimToken === 'string') {
+            return [baseJobRow(v.claimToken)];
+          }
+          delayDbUpdates.push(v);
+          return [{ id: JID_A }];
+        },
+      });
+      const rateLimitedGateway: PlatformModelGateway = {
+        providerId: 'opendesign',
+        async listMediaModels() { return []; },
+        async uploadReference() { return { remoteAssetId: 'ref_1' }; },
+        async submitTask() {
+          throw new GatewayError('rate_limited', '当前分组上游负载已饱和，请稍后再试', {
+            status: 429,
+            retryable: true,
+            retryAfterMs: 18_000,
+          });
+        },
+        async pollTask() { throw new Error('must not poll'); },
+        async downloadOutput() { throw new Error('must not download'); },
+      };
+
+      const delayedRes = await processMediaGenerateJob(
+        {
+          db: delayDb,
+          storage,
+          eventBus: {
+            publish: async (_ch, payload) => {
+              delayEvents.push(payload as Record<string, unknown>);
+              return 1;
+            },
+            subscribe: async () => async () => {},
+          },
+          logger: SILENT_LOGGER,
+          workerId: 'media-gen-429',
+          gateway: rateLimitedGateway,
+          rateLimitRetry: { enabled: true, baseDelayMs: 10_000, maxDelayMs: 30_000, maxRetries: 5, random: () => 0.5 },
+          tmpBaseDir: tmpRoot,
+        },
+        'generate_media',
+        { jobId: JID_A, workspaceId: WID_A },
+      );
+
+      assert.ok(isMediaGenerateRateLimitedDelayedResult(delayedRes));
+      assert.equal(delayedRes.state, 'queued');
+      assert.equal(delayedRes.delayMs, 18_000);
+      assert.equal(delayedRes.rateLimitState.attempt, 1);
+      assert.ok(
+        delayDbUpdates.some(
+          (u) =>
+            u.state === 'queued' &&
+            u.stage === 'rate_limited_waiting' &&
+            u.claimToken === null &&
+            u.workerId === null &&
+            u.startedAt === null,
+        ),
+      );
+      assert.equal(delayEvents.filter((e) => e.state === 'failed').length, 0);
+      assert.ok(delayEvents.some((e) => e.state === 'queued' && e.stage === 'rate_limited_waiting'));
+
+      // 2. Exhausted retry budget fails with rate_limited instead of looping forever
+      const exhaustedUpdates: Array<Record<string, unknown>> = [];
+      const exhaustedEvents: Array<Record<string, unknown>> = [];
+      const exhaustedDb = createFakeDb({
+        onUpdate(table, values) {
+          const v = values as Record<string, unknown>;
+          if (table === jobs && typeof v.claimToken === 'string') {
+            return [baseJobRow(v.claimToken)];
+          }
+          exhaustedUpdates.push(v);
+          return [{ id: JID_A }];
+        },
+      });
+      await assert.rejects(
+        () =>
+          processMediaGenerateJob(
+            {
+              db: exhaustedDb,
+              storage,
+              eventBus: {
+                publish: async (_ch, payload) => {
+                  exhaustedEvents.push(payload as Record<string, unknown>);
+                  return 1;
+                },
+                subscribe: async () => async () => {},
+              },
+              logger: SILENT_LOGGER,
+              workerId: 'media-gen-429',
+              gateway: rateLimitedGateway,
+              rateLimitState: { attempt: 3, firstAtMs: Date.now() - 30_000 },
+              rateLimitRetry: { enabled: true, maxRetries: 3, random: () => 0.5 },
+              tmpBaseDir: tmpRoot,
+            },
+            'generate_media',
+            { jobId: JID_A, workspaceId: WID_A },
+          ),
+        (err: unknown) => err instanceof GatewayError && err.status === 429,
+      );
+      assert.ok(exhaustedUpdates.some((u) => u.state === 'failed' && u.errorCode === 'rate_limited'));
+      assert.equal(exhaustedEvents.filter((e) => e.state === 'failed').length, 1);
+
+      // 3. Non-429 submit failure (HTTP 500) must NOT auto-requeue (no silent duplicate paid submission)
+      const serverErrUpdates: Array<Record<string, unknown>> = [];
+      const serverErrDb = createFakeDb({
+        onUpdate(table, values) {
+          const v = values as Record<string, unknown>;
+          if (table === jobs && typeof v.claimToken === 'string') {
+            return [baseJobRow(v.claimToken)];
+          }
+          serverErrUpdates.push(v);
+          return [{ id: JID_A }];
+        },
+      });
+      const serverErrGateway: PlatformModelGateway = {
+        ...rateLimitedGateway,
+        async submitTask() {
+          throw new GatewayError('provider_error', 'Upstream 500', { status: 500, retryable: true });
+        },
+      };
+      await assert.rejects(() =>
+        processMediaGenerateJob(
+          {
+            db: serverErrDb,
+            storage,
+            eventBus: { publish: async () => 1, subscribe: async () => async () => {} },
+            logger: SILENT_LOGGER,
+            workerId: 'media-gen-429',
+            gateway: serverErrGateway,
+            rateLimitRetry: { enabled: true, maxRetries: 5, random: () => 0.5 },
+            tmpBaseDir: tmpRoot,
+          },
+          'generate_media',
+          { jobId: JID_A, workspaceId: WID_A },
+        ),
+      );
+      assert.ok(serverErrUpdates.some((u) => u.state === 'failed' && u.errorCode === 'provider_error'));
+      assert.ok(!serverErrUpdates.some((u) => u.stage === 'rate_limited_waiting'));
+
+      // 4. Concurrent cancel during 429 release settles as cancelled instead of requeuing
+      const cancelRaceEvents: Array<Record<string, unknown>> = [];
+      const cancelRaceDb = createFakeDb({
+        onUpdate(table, values) {
+          const v = values as Record<string, unknown>;
+          if (table === jobs && typeof v.claimToken === 'string') {
+            return [baseJobRow(v.claimToken)];
+          }
+          if (table === jobs && v.state === 'queued') {
+            // Simulate API cancel transitioning running -> cancelling before release
+            return [];
+          }
+          if (table === jobs && v.state === 'cancelled') {
+            return [{ id: JID_A }];
+          }
+          return [];
+        },
+      });
+      const cancelRaceRes = await processMediaGenerateJob(
+        {
+          db: cancelRaceDb,
+          storage,
+          eventBus: {
+            publish: async (_ch, payload) => {
+              cancelRaceEvents.push(payload as Record<string, unknown>);
+              return 1;
+            },
+            subscribe: async () => async () => {},
+          },
+          logger: SILENT_LOGGER,
+          workerId: 'media-gen-429',
+          gateway: rateLimitedGateway,
+          rateLimitRetry: { enabled: true, maxRetries: 5, random: () => 0.5 },
+          tmpBaseDir: tmpRoot,
+        },
+        'generate_media',
+        { jobId: JID_A, workspaceId: WID_A },
+      );
+      assert.equal(cancelRaceRes.state, 'cancelled');
+      assert.equal(cancelRaceEvents.filter((e) => e.state === 'cancelled').length, 1);
+
+      // 5. BullMQ worker wrapper persists _rateLimitState, calls moveToDelayed + throws DelayedError, and cleans up orphaned PG row if moveToDelayed fails
+      let persistedJobData: Record<string, unknown> = { jobId: JID_A, workspaceId: WID_A };
+      let movedDelayTarget = 0;
+      let movedToken = '';
+      await assert.rejects(
+        () =>
+          runMediaGenerateQueueJob(
+            {
+              db: delayDb,
+              storage,
+              eventBus: { publish: async () => 1, subscribe: async () => async () => {} },
+              logger: SILENT_LOGGER,
+              workerId: 'media-gen-429',
+              modelGateway: rateLimitedGateway,
+            },
+            {
+              id: 'bull-job-1',
+              name: 'generate_media',
+              data: persistedJobData,
+              async updateData(next: unknown) {
+                persistedJobData = next as Record<string, unknown>;
+              },
+              async moveToDelayed(ts: number, token?: string) {
+                movedDelayTarget = ts;
+                movedToken = token ?? '';
+              },
+            },
+            'lock-token-1',
+          ),
+        (err: unknown) => err instanceof DelayedError,
+      );
+      assert.equal(movedToken, 'lock-token-1');
+      assert.ok(movedDelayTarget > Date.now());
+      assert.equal((persistedJobData._rateLimitState as { attempt: number }).attempt, 1);
+
+      // Orphan recovery if BullMQ moveToDelayed throws
+      const orphanUpdates: Array<Record<string, unknown>> = [];
+      const orphanDb = createFakeDb({
+        onUpdate(table, values) {
+          const v = values as Record<string, unknown>;
+          if (table === jobs && typeof v.claimToken === 'string') {
+            return [baseJobRow(v.claimToken)];
+          }
+          orphanUpdates.push(v);
+          return [{ id: JID_A, projectId: null }];
+        },
+      });
+      await assert.rejects(
+        () =>
+          runMediaGenerateQueueJob(
+            {
+              db: orphanDb,
+              storage,
+              eventBus: { publish: async () => 1, subscribe: async () => async () => {} },
+              logger: SILENT_LOGGER,
+              workerId: 'media-gen-429',
+              modelGateway: rateLimitedGateway,
+            },
+            {
+              id: 'bull-job-2',
+              name: 'generate_media',
+              data: { jobId: JID_A, workspaceId: WID_A },
+              async updateData() {},
+              async moveToDelayed() {
+                throw new Error('Redis disconnected');
+              },
+            },
+            'lock-token-2',
+          ),
+        /Redis disconnected/,
+      );
+      assert.ok(orphanUpdates.some((u) => u.state === 'failed' && u.errorCode === 'rate_limited'));
+
+      // 6. Backoff planner enforces maxWaitMs and deadlineAt bounds
+      const plan1 = planPreSubmitRateLimitRetry({
+        config: { enabled: true, baseDelayMs: 10_000, maxDelayMs: 30_000, maxRetries: 5, maxWaitMs: 25_000, random: () => 0.5 },
+        nowMs: 100_000,
+      });
+      assert.deepEqual(plan1, { delayMs: 10_000, nextState: { attempt: 1, firstAtMs: 100_000 } });
+      const planOverWait = planPreSubmitRateLimitRetry({
+        priorState: { attempt: 1, firstAtMs: 100_000 },
+        config: { enabled: true, baseDelayMs: 10_000, maxDelayMs: 30_000, maxRetries: 5, maxWaitMs: 20_000, random: () => 0.5 },
+        nowMs: 110_000,
+      });
+      assert.equal(planOverWait, null);
+      const planPastDeadline = planPreSubmitRateLimitRetry({
+        config: { enabled: true, baseDelayMs: 10_000, maxDelayMs: 30_000, maxRetries: 5, maxWaitMs: 60_000, random: () => 0.5 },
+        deadlineAt: new Date(105_000),
+        nowMs: 100_000,
+      });
+      assert.equal(planPastDeadline, null);
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }

@@ -111,6 +111,19 @@ export interface TranscriptSegment {
   readonly text: string;
 }
 
+export interface GatewayCompleteJsonInput {
+  readonly systemPrompt: string;
+  readonly userPrompt: string;
+  readonly modelId?: string;
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+}
+
+export interface GatewayCompleteJsonResult<T = Record<string, unknown>> {
+  readonly data: T;
+  readonly model: string;
+}
+
 export interface PlatformModelGateway {
   readonly providerId: 'opendesign';
   readonly mode: 'opendesign' | 'newapi' | 'mock';
@@ -142,6 +155,10 @@ export interface PlatformModelGateway {
       parameters?: Record<string, unknown>;
     },
   ): Promise<TranscriptSegment[]>;
+  completeJson?<T = Record<string, unknown>>(
+    ctx: GatewayCallContext,
+    input: GatewayCompleteJsonInput,
+  ): Promise<GatewayCompleteJsonResult<T>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -194,11 +211,12 @@ export class GatewayError extends Error {
   readonly status?: number;
   readonly retryable: boolean;
   readonly outcomeUnknown: boolean;
+  readonly retryAfterMs?: number;
 
   constructor(
     code: string,
     message?: string,
-    options: { status?: number; retryable?: boolean; outcomeUnknown?: boolean } = {},
+    options: { status?: number; retryable?: boolean; outcomeUnknown?: boolean; retryAfterMs?: number } = {},
   ) {
     super(message ?? GATEWAY_ERROR_MESSAGES[code] ?? 'OpenDesign model gateway request failed');
     this.name = 'GatewayError';
@@ -206,7 +224,26 @@ export class GatewayError extends Error {
     this.status = options.status;
     this.retryable = options.retryable ?? false;
     this.outcomeUnknown = options.outcomeUnknown ?? OUTCOME_UNKNOWN_CODES.has(code);
+    this.retryAfterMs =
+      typeof options.retryAfterMs === 'number' && Number.isFinite(options.retryAfterMs) && options.retryAfterMs > 0
+        ? Math.ceil(options.retryAfterMs)
+        : undefined;
   }
+}
+
+export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs = Date.now()): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1_000) : undefined;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs) && targetMs > nowMs) {
+    return Math.ceil(targetMs - nowMs);
+  }
+  return undefined;
 }
 
 export function normalizeGatewayErrorMessage(code?: string, status?: number): string {
@@ -267,6 +304,7 @@ export function createPlatformModelGateway(
         | 'NEW_API_API_KEY'
         | 'NEW_API_MODEL_CATALOG_JSON'
         | 'NEW_API_ASR_MODEL'
+        | 'NEW_API_MEMORY_MODEL'
         | 'ALLOW_DOH_FAKEIP_FALLBACK'
       >
     >,
@@ -292,6 +330,7 @@ export function createPlatformModelGateway(
       ...(resolveApiKey ? { resolveApiKey } : {}),
       catalogOverridesJson: config.NEW_API_MODEL_CATALOG_JSON,
       defaultAsrModel: config.NEW_API_ASR_MODEL,
+      defaultMemoryModel: config.NEW_API_MEMORY_MODEL,
       allowDohFakeIpFallback: config.ALLOW_DOH_FAKEIP_FALLBACK,
       ...options.newapi,
     });

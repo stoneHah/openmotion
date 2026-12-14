@@ -10,6 +10,10 @@ Follow the [project editing contract](docs/product/edit-core.md) when changing S
 
 Follow [Product fork and self-hosted model gateway](AGENTS.md#product-fork-and-self-hosted-model-gateway). This fork builds a privately deployable video production product on OpenMotion using a self-hosted **New API** instance as its model gateway (LLM, image, video, audio/ASR) instead of the cloud-only OpenDesign AMR gateway. Keep all gateway traffic behind `PlatformModelGateway` (`src/services/model-gateway.ts`), preserve `MODEL_GATEWAY_MODE=mock` for local dev/CI, target New API's unified Bearer-authenticated endpoints (`/v1/models`, `/v1/images/*`, `/v1/videos*`, `/v1/audio/*`), handle trusted private origins cleanly without weakening SSRF checks for untrusted URLs, and decouple model availability, reference uploads, and capability/option metadata from cloud-only OpenDesign AMR assumptions.
 
+## Deployment topology and Desktop local Agent bridge
+
+Follow [Deployment topology and Desktop local Agent bridge](AGENTS.md#deployment-topology-and-desktop-local-agent-bridge). Local Agent CLIs (Codex, Claude Code, WorkBuddy) execute on the user's computer inside the Electron Desktop App (`packages/local-agent-runner/` exposed through the `UniversalHostBridge` `localAgent` capability) and connect to the self-hosted backend over `MCP / HTTPS` using per-turn scoped ephemeral PATs issued by `/motion-api/agent-bridge/*` for all authenticated OIDC and dev users across development, staging, and production. Keep the self-hosted backend stateless and CLI-free in production; retain backend `LOCAL_AGENT_BRIDGE_ENABLED` strictly as a non-production local-browser fallback.
+
 ## Branch workflow
 
 Branch new work from the latest `main` and target all pull requests at `main`. Merge reviewed changes directly into `main` when authorized; do not use `feature/motion` as an intermediate integration branch.

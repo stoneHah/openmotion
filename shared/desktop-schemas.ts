@@ -247,6 +247,64 @@ export const PreferencesResetParamsSchema = z
   })
   .strict();
 
+export const LocalAgentGetStatusParamsSchema = z
+  .object({
+    forceRefresh: z.boolean().optional(),
+  })
+  .strict();
+
+export const LocalAgentGetActiveRunParamsSchema = z
+  .object({
+    projectId: nonEmptyTrimmedString,
+  })
+  .strict();
+
+const LocalAgentAttachmentParamSchema = z
+  .object({
+    projectPath: safeSingleLineString,
+    mimeType: nonEmptyTrimmedString,
+    base64: z.string().min(1).max(16 * 1024 * 1024),
+  })
+  .strict();
+
+export const LocalAgentStartTurnParamsSchema = z
+  .object({
+    runId: nonEmptyTrimmedString,
+    projectId: nonEmptyTrimmedString,
+    sessionId: nonEmptyTrimmedString,
+    provider: z.enum(['claude', 'codex', 'workbuddy']),
+    prompt: z
+      .string()
+      .trim()
+      .min(1, 'must be a non-empty string')
+      .max(60_000, 'prompt exceeds maximum length')
+      .refine(value => !/[\0]/.test(value), 'must not contain null bytes'),
+    mcp: z
+      .object({
+        mcpUrl: safeSingleLineString,
+        bearerToken: safeSingleLineString,
+      })
+      .strict(),
+    cliSessionId: nonEmptyTrimmedString.optional(),
+    model: nonEmptyTrimmedString.optional(),
+    effort: z.string().trim().min(1).max(32).optional(),
+    timeoutMs: z.number().int().min(5_000).max(3_600_000).optional(),
+    attachments: z.array(LocalAgentAttachmentParamSchema).max(8).optional(),
+  })
+  .strict();
+
+export const LocalAgentAbortRunParamsSchema = z
+  .object({
+    runId: nonEmptyTrimmedString,
+  })
+  .strict();
+
+export const LocalAgentCancelWorkBuddySignInParamsSchema = z
+  .object({
+    id: nonEmptyTrimmedString,
+  })
+  .strict();
+
 const EmptyParamsSchema = z.object({}).strict();
 
 const HOST_METHOD_SCHEMA_REGISTRY: Record<string, Record<string, z.ZodType>> = {
@@ -301,6 +359,15 @@ const HOST_METHOD_SCHEMA_REGISTRY: Record<string, Record<string, z.ZodType>> = {
     reset: PreferencesResetParamsSchema,
     pickDownloadDir: EmptyParamsSchema,
     relaunch: EmptyParamsSchema,
+  },
+  [HOST_CAPABILITIES.LOCAL_AGENT]: {
+    getStatus: LocalAgentGetStatusParamsSchema,
+    getActiveRun: LocalAgentGetActiveRunParamsSchema,
+    startTurn: LocalAgentStartTurnParamsSchema,
+    abortRun: LocalAgentAbortRunParamsSchema,
+    getWorkBuddySignIn: EmptyParamsSchema,
+    startWorkBuddySignIn: EmptyParamsSchema,
+    cancelWorkBuddySignIn: LocalAgentCancelWorkBuddySignInParamsSchema,
   },
 };
 

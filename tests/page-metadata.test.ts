@@ -57,12 +57,13 @@ test('bookmark assets retain the product symbol and correctly sized PNG fallback
   const directory = new URL('../packages/design-system/brand/', import.meta.url);
   const mark = await readFile(new URL('loading-mark.svg', directory), 'utf8');
   const icon = await readFile(new URL('favicon.svg', directory), 'utf8');
-  assert.deepEqual([...icon.matchAll(/ d="([^"]+)"/g)].map(m => m[1]), [...mark.matchAll(/ d="([^"]+)"/g)].map(m => m[1]));
-  assert.match(icon, /prefers-color-scheme:dark/);
-  for (const [file, size] of [['favicon-32.png', 32], ['apple-touch-icon.png', 180]] as const) {
+  assert.match(mark, /href="data:image\/png;base64,/);
+  assert.equal(icon.match(/href="([^"]+)"/)?.[1], mark.match(/href="([^"]+)"/)?.[1]);
+  for (const [file, size] of [['favicon-16.png', 16], ['favicon-32.png', 32], ['apple-touch-icon.png', 180], ['app-icon.png', 1024]] as const) {
     const png = await readFile(new URL(file, directory));
     assert.equal(png.subarray(1, 4).toString(), 'PNG');
     assert.equal(png.readUInt32BE(16), size);
     assert.equal(png.readUInt32BE(20), size);
+    assert.equal(png[25], 6, `${file} must preserve RGBA transparency.`);
   }
 });

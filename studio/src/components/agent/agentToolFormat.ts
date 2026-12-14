@@ -35,6 +35,11 @@ const TOOL_CATALOG: Readonly<Record<string, ToolMeta>> = {
   openmotion_catalog: { icon: 'layout-grid-line', en: 'Browse catalog', zh: '浏览模板库' },
   read: { icon: 'file-text-line', en: 'Read file', zh: '读取文件' },
   read_file: { icon: 'file-text-line', en: 'Read file', zh: '读取文件' },
+  viewimage: { icon: 'image-line', en: 'Inspect image', zh: '查看图片' },
+  websearch: { icon: 'search-line', en: 'Search web', zh: '联网搜索' },
+  web_search: { icon: 'search-line', en: 'Search web', zh: '联网搜索' },
+  webfetch: { icon: 'global-line', en: 'Fetch web page', zh: '读取网页' },
+  web_fetch: { icon: 'global-line', en: 'Fetch web page', zh: '读取网页' },
   bash: { icon: 'terminal-box-line', en: 'Run command', zh: '运行命令' },
   shell: { icon: 'terminal-box-line', en: 'Run command', zh: '运行命令' },
 };
@@ -104,6 +109,10 @@ function extractTargetFromInput(toolName: string, inputPreview?: string): string
       return target.trim();
     }
     if (typeof obj.query === 'string' && obj.query.trim()) return obj.query.trim();
+    if (typeof obj.url === 'string' && obj.url.trim()) {
+      const rawUrl = obj.url.trim();
+      return rawUrl.length > 48 ? `${rawUrl.slice(0, 47)}…` : rawUrl;
+    }
     if (typeof obj.target === 'string' && obj.target.trim()) return obj.target.trim();
     if (typeof obj.command === 'string' && obj.command.trim()) {
       const cmd = obj.command.trim();

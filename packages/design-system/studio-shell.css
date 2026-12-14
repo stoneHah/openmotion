@@ -17,10 +17,10 @@
 @import "./studio/menuPanels.css";
 @import "./studio/disclosure.css";
 
-/* Shared typographic brand wordmark; colors inherit semantic theme tokens. */
+/* Shared brand symbol and typographic wordmark. */
 .motion-brand-lockup {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--motion-space-4);
   flex: none;
   height: auto;
@@ -33,6 +33,15 @@
   line-height: 1;
   white-space: nowrap;
   user-select: none;
+}
+
+.motion-brand-lockup__symbol {
+  display: block;
+  flex: none;
+  width: var(--motion-space-32);
+  height: var(--motion-space-24);
+  margin-right: var(--motion-space-4);
+  object-fit: contain;
 }
 
 .motion-brand-lockup__secondary {
@@ -80,9 +89,7 @@
   display: block;
   width: var(--motion-space-40);
   height: var(--motion-space-40);
-  background: var(--motion-accent);
-  -webkit-mask: url("./brand/loading-mark.svg") center / contain no-repeat;
-  mask: url("./brand/loading-mark.svg") center / contain no-repeat;
+  background: url("./brand/loading-mark.svg") center / contain no-repeat;
 }
 .motion-editor-cover-label {
   margin: 0;

@@ -29,7 +29,6 @@ mac:
   category: public.app-category.video
   icon: build/icon.icns
   extendInfo:
-    CFBundleIconName: AppIcon
     CFBundleLocalizations:
       - en
       - zh_CN
@@ -39,11 +38,6 @@ mac:
       NSAllowsLocalNetworking: true
     NSMicrophoneUsageDescription: OpenDesign uses your microphone when you record voiceovers or audio clips in Studio.
     NSCameraUsageDescription: OpenDesign uses your camera when you capture video clips in Studio.
-  extraResources:
-    - from: build
-      to: .
-      filter:
-        - Assets.car
   sign: scripts/sign-mac.cjs
   hardenedRuntime: true
   gatekeeperAssess: false

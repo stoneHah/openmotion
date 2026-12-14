@@ -79,7 +79,7 @@ const campaign = { campaign_id: ['black_friday_2026'], entry_id: 'uuid', hook_id
 const assetKind = ['all', 'image', 'video', 'audio', 'trash'] as const;
 const modality = ['image', 'video', 'audio'] as const;
 // Settings sections as routed in the workspace; providers and Agents are named by their built-in ids only.
-const settingsSection = ['account', 'subscription', 'usage', 'providers', 'models', 'local', 'general', 'appearance', 'privacy', 'about', 'help', 'mcp', 'brand-kit'] as const;
+const settingsSection = ['account', 'subscription', 'usage', 'providers', 'models', 'local', 'memory', 'general', 'appearance', 'privacy', 'about', 'help', 'mcp', 'brand-kit'] as const;
 const provider = { provider_id: 'slug', provider_kind: ['builtin', 'custom', 'account', 'agent'] } as const;
 const workspacePages = { asset_kind: assetKind, modality, task_mode: ['direct', 'agent'], settings_section: settingsSection, ...provider, agent_id: 'slug',
   manager_tab: ['projects', 'trash'], selection_count: 'integer' } as const;

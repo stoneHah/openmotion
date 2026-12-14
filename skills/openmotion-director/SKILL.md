@@ -15,7 +15,7 @@ Use OpenMotion for an original video on the user's topic, including a request to
 
 ## 先选工作范围
 
-- **创作方案**：读取 [动作脚本](references/action-script.md)，交付创意与脚本，不自动制作视频。
+- **创作方案**：读取 [编剧与叙事节拍](references/scriptwriting.md)、[景别、节奏密度与精剪](references/framing-and-pacing.md) 与 [动作脚本](references/action-script.md)，交付创意、节拍与分镜方案，不自动制作视频。
 - **从零制作**：按下方工作流推进到用户要求的预览、工程或成片。
 - **局部创作**：重设计受影响的动作、节奏或声画关系；先看相关片段和相邻接点，只展开当前范围。既定决定下的局部工程修改用 openmotion-production。
 - **声音创作**：画面锁定时仅重设计声音叙事、节奏与声画锚点，保留画面，不重启整片原创。
@@ -41,11 +41,13 @@ Typography: before choosing faces for new text, redesigning text hierarchy or ad
 
 先写一句“观众将经历怎样的变化”，再划镜头；区分“文字宣告了什么”与“画面实际让观众经历了什么”。用户只给品牌或主题时，由导演补足可表演材料、关键视觉事件与记忆点（“高级、3D、丝滑”不算决定），无真实素材支持的设想标为概念。截图可用于真实证据或比较，不能自动成为每个卖点的容器。
 
+制作商业宣传、产品推广、品牌大片、口播科普或任何含营销大字/旁白的原创新片前，先读 [编剧与叙事节拍](references/scriptwriting.md) 立住前 3 秒钩子、“但是/所以”因果推进与画音互补，杜绝“一屏一点”说明书清单；多镜头调度与 AI 视频拆镜前，读 [景别、节奏密度与精剪](references/framing-and-pacing.md) 锁定节奏档位（商业/品牌片未指定舒缓基调时默认高动能快切：均镜 `1.2–2.2s`、前 3 秒 `2–3` 切、严禁把 4–5s AI 素材铺满 1 镜）、大跨度景别反差（极特写/低机位仰拍/主观视角/全景交替，单一景别占比 ≤ 65%）以及 `data-media-start` 掐头精剪与纯视觉爆发镜穿插。
+
 原创新片或大幅重编动态叙事时，读取 [动态表现](references/motion-craft.md) 与 [动作短句正反例](references/motion-phrases.md)，联合设计材料、主体动作与构图，校准“有变化”与“动作有表现力”的区别，不复制例子的对象或结构。
 
 ### 2. 把判断转成动作脚本
 
-读取 [动作脚本](references/action-script.md)，记录关键意图、时间组织、对象状态、段落关系与观察点。关键段落写清“发生的变化 → 观众获得的理解或感受”；若只有位移、缩放与透明度变化，确认它们确实揭示了关系而非仅重排版。强 Motion 简报须指出中后段实际值得观看的事件与可辨认窗口，镜头边界不必等于场景文件边界。
+读取 [动作脚本](references/action-script.md)（并按需结合 [编剧与叙事节拍](references/scriptwriting.md) 与 [景别、节奏密度与精剪](references/framing-and-pacing.md)），记录关键意图、时间组织、景别与机位、对象状态、段落关系与观察点。关键段落写清“发生的变化 → 观众获得的理解或感受”；若只有位移、缩放与透明度变化，确认它们确实揭示了关系而非仅重排版。强 Motion 简报须指出中后段实际值得观看的事件与可辨认窗口，镜头边界不必等于场景文件边界。
 
 声音承担叙事、配乐脱节或需重设计声音时，读取 [声音叙事](references/sound-narrative.md)；音乐与音效关系按 [共享声音执行](../openmotion-production/references/sound.md) 建声画锚点并从实际画面相位与声音事件双向复核。需要配音或口播字幕时，先确认大字排版是否已覆盖台词，确需独立字幕则按 [配音与可编辑字幕协同](../openmotion-production/references/sound.md#配音与可编辑字幕协同) 挂载原生可编辑字幕层，不写死进生成像素。方案落入形容词堆砌或模板填空时，按需查阅 [正反例](references/examples.md) 中最相关的一例。
 
@@ -63,5 +65,5 @@ Typography: before choosing faces for new text, redesigning text hierarchy or ad
 
 ## 防止模板塑造所有作品
 
-- **规范约束信息完整性，创意决定内容**：不预设镜头数、单段时长、转场配额或运动覆盖率；静止、长镜头、硬切与连续变形均可依内容成立。
+- **规范约束信息完整性，创意决定内容**：不为套模板而硬凑转场或特效；静止、长镜头、硬切与连续变形均可依内容成立——但商业宣传、产品推广与品牌大片若未指定舒缓基调，须遵循 [景别、节奏密度与精剪](references/framing-and-pacing.md) 的高动能快切与大跨度景别反差基线，避免退回“每 5 秒平切一页卖点卡 + 统一左下角大字遮罩”的低能量均值解。
 - 统一品牌与运动逻辑，不强求所有动作同缓动、同速度；示例数值仅属于该例，审片时去掉只因模板或代码方便而存在的选择。

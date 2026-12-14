@@ -839,7 +839,8 @@ export async function startDesktopBrowserLogin(
     try {
       let switchAccount = false;
       try {
-        switchAccount = new URL(targetUrl, 'https://example.invalid').searchParams.get('switch') === '1';
+        const params = new URL(targetUrl, 'https://example.invalid').searchParams;
+        switchAccount = params.get('switch') === '1' || params.get('prompt') === 'login';
       } catch {
         // Ignore unparseable loginUrl.
       }

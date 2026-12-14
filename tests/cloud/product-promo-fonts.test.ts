@@ -46,3 +46,36 @@ it('loads the vendored Inter font for the isolated Product Promo master and stan
   const broken = await lintProjectInMemory(missing);
   assert.ok(broken.findings.some(f => f.code === 'missing_stylesheet_asset' && f.file === 'vendor/fonts/inter.css'));
 });
+
+it('skips remote Google Fonts fetching and giant CJK inline CSS for interactive preview while keeping capture opt-in', async () => {
+  const indexHtml = `<!DOCTYPE html><html lang="zh-CN"><head><style>
+    body { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif; }
+  </style></head><body><div id="root" data-composition-id="main" data-width="1920" data-height="1080" data-duration="5" data-fps="30">九号电动</div></body></html>`;
+  const files = [{
+    path: 'index.html',
+    mimeType: 'text/html; charset=utf-8',
+    sizeBytes: Buffer.byteLength(indexHtml),
+    sha256: 'a'.repeat(64),
+    isText: true,
+    blobScope: 'workspace' as const,
+    updatedAt: new Date(0),
+  }];
+  const project = new InMemoryVirtualProject({
+    projectId: 'cn-promo',
+    projectName: 'CN Promo',
+    revision: 'rev-cn-1',
+    files,
+    textContents: new Map([['index.html', indexHtml]]),
+  });
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async (url) => {
+    requests.push(String(url));
+    return new Response(null, { status: 404 });
+  };
+
+  const interactive = await bundlePreviewInMemory(project, { fetchImpl });
+  assert.ok(interactive);
+  assert.deepEqual(requests, [], 'interactive preview must not block on remote font fetches');
+  assert.equal(interactive.includes('data-hyperframes-deterministic-fonts'), false);
+  assert.ok(interactive.length < 50_000, `interactive preview HTML should stay compact, got ${interactive.length}`);
+});

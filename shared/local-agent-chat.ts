@@ -1,3 +1,5 @@
+import type { MemoryEventRecord, RecalledMemorySummary } from './memory.ts';
+
 export const LOCAL_AGENT_PROVIDERS = ['claude', 'codex', 'workbuddy'] as const;
 export type LocalAgentProviderId = (typeof LOCAL_AGENT_PROVIDERS)[number];
 
@@ -53,6 +55,7 @@ export interface LocalAgentTurnRequest {
   readonly effort?: string;
   readonly editorContext?: LocalAgentEditorContext;
   readonly attachmentPaths?: readonly string[];
+  readonly useMemory?: boolean;
 }
 
 export interface LocalAgentToolStep {
@@ -72,10 +75,22 @@ export interface LocalAgentChatMessage {
   readonly createdAt: string;
   readonly provider?: LocalAgentProviderId;
   readonly mode?: AgentWorkflowMode;
+  readonly runId?: string;
   readonly thinking?: string;
   readonly toolSteps?: readonly LocalAgentToolStep[];
+  readonly recalledMemories?: readonly RecalledMemorySummary[];
+  readonly memoryEvents?: readonly MemoryEventRecord[];
   readonly aborted?: boolean;
   readonly error?: string;
+}
+
+export interface LocalAgentActiveRunSnapshot {
+  readonly runId: string;
+  readonly provider: LocalAgentProviderId;
+  readonly startedAt?: string;
+  readonly text?: string;
+  readonly thinking?: string;
+  readonly toolSteps?: readonly LocalAgentToolStep[];
 }
 
 export interface LocalAgentProjectHistory {
@@ -83,10 +98,7 @@ export interface LocalAgentProjectHistory {
   readonly sessionId: string;
   readonly messages: readonly LocalAgentChatMessage[];
   readonly threads: Partial<Record<LocalAgentProviderId, string>>;
-  readonly activeRun: {
-    readonly runId: string;
-    readonly provider: LocalAgentProviderId;
-  } | null;
+  readonly activeRun: LocalAgentActiveRunSnapshot | null;
 }
 
 export type AgentStageStatus = 'active' | 'awaiting_confirm' | 'done';
@@ -99,6 +111,17 @@ export type AgentStreamEvent =
       readonly sessionId: string;
       readonly provider: LocalAgentProviderId;
       readonly cliSessionId?: string;
+      readonly recalledMemories?: readonly RecalledMemorySummary[];
+    }
+  | {
+      readonly type: 'memory_recalled';
+      readonly runId: string;
+      readonly memories: readonly RecalledMemorySummary[];
+    }
+  | {
+      readonly type: 'memory_saved';
+      readonly runId: string;
+      readonly events: readonly MemoryEventRecord[];
     }
   | { readonly type: 'text_delta'; readonly runId: string; readonly delta: string }
   | { readonly type: 'thinking_delta'; readonly runId: string; readonly delta: string }

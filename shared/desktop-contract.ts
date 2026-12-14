@@ -112,6 +112,7 @@ export const HOST_CAPABILITIES = {
   SIGNED_CONFIG: 'signedConfig',
   TELEMETRY: 'telemetry',
   PREFERENCES: 'preferences',
+  LOCAL_AGENT: 'localAgent',
   ATOM_DETECT: 'atom.detect',
   ATOM_EXEC: 'atom.exec',
   ATOM_INSTALL_COMPONENT: 'atom.installComponent',
@@ -129,6 +130,7 @@ export const HOST_CAPABILITY_VERSIONS: Record<HostCapabilityName, string> = {
   [HOST_CAPABILITIES.SIGNED_CONFIG]: '1.0.0',
   [HOST_CAPABILITIES.TELEMETRY]: '1.0.0',
   [HOST_CAPABILITIES.PREFERENCES]: '1.0.0',
+  [HOST_CAPABILITIES.LOCAL_AGENT]: '1.0.0',
   [HOST_CAPABILITIES.ATOM_DETECT]: '1.0.0',
   [HOST_CAPABILITIES.ATOM_EXEC]: '1.0.0',
   [HOST_CAPABILITIES.ATOM_INSTALL_COMPONENT]: '1.0.0',
@@ -370,6 +372,81 @@ export type DesktopPickDownloadDirResult = {
   canceled: boolean;
   path: string | null;
   snapshot: DesktopPreferencesSnapshot;
+};
+
+/**
+ * Desktop-hosted Local Agent runtime (`localAgent` capability).
+ * Runs Codex, Claude Code, and WorkBuddy on the user's computer and connects to
+ * the active self-hosted Studio origin's `/mcp` endpoint with per-turn scoped PATs.
+ */
+export type DesktopLocalAgentStatusParams = {
+  forceRefresh?: boolean;
+};
+
+export type DesktopLocalAgentGetActiveRunParams = {
+  projectId: string;
+};
+
+export type DesktopLocalAgentToolStepSnapshot = {
+  callId: string;
+  name: string;
+  status: 'running' | 'done' | 'error';
+  inputPreview?: string;
+  summary?: string;
+  startedAt: number;
+  finishedAt?: number;
+};
+
+export type DesktopLocalAgentGetActiveRunResult = {
+  activeRun: {
+    runId: string;
+    provider: 'claude' | 'codex' | 'workbuddy';
+    startedAt?: string;
+    text?: string;
+    thinking?: string;
+    toolSteps?: readonly DesktopLocalAgentToolStepSnapshot[];
+  } | null;
+};
+
+export type DesktopLocalAgentAttachmentParam = {
+  projectPath: string;
+  mimeType: string;
+  base64: string;
+};
+
+export type DesktopLocalAgentStartTurnParams = {
+  runId: string;
+  projectId: string;
+  sessionId: string;
+  provider: 'claude' | 'codex' | 'workbuddy';
+  prompt: string;
+  mcp: {
+    mcpUrl: string;
+    bearerToken: string;
+  };
+  cliSessionId?: string;
+  model?: string;
+  effort?: string;
+  timeoutMs?: number;
+  attachments?: DesktopLocalAgentAttachmentParam[];
+};
+
+export type DesktopLocalAgentStartTurnResult = {
+  runId: string;
+  started: true;
+};
+
+export type DesktopLocalAgentAbortRunParams = {
+  runId: string;
+};
+
+export type DesktopLocalAgentAbortRunResult = {
+  runId: string;
+  aborted: boolean;
+};
+
+export type DesktopLocalAgentCancelWorkBuddySignInParams = {
+  id: string;
 };
 
 export function hostOk<T>(data: T): HostInvokeSuccess<T> {

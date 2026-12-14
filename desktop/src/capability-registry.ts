@@ -3,6 +3,14 @@ import {
   HOST_CAPABILITY_VERSIONS,
   hostErr,
   hostOk,
+  type DesktopLocalAgentAbortRunParams,
+  type DesktopLocalAgentAbortRunResult,
+  type DesktopLocalAgentCancelWorkBuddySignInParams,
+  type DesktopLocalAgentGetActiveRunParams,
+  type DesktopLocalAgentGetActiveRunResult,
+  type DesktopLocalAgentStartTurnParams,
+  type DesktopLocalAgentStartTurnResult,
+  type DesktopLocalAgentStatusParams,
   type DesktopPickDownloadDirResult,
   type DesktopPreferenceResetParams,
   type DesktopPreferenceSetParams,
@@ -827,6 +835,187 @@ export function createPreferencesCapabilityModule(
             return hostErr('UNSUPPORTED', 'App relaunch is not supported in this host');
           }
           return deps.relaunch();
+        },
+      },
+    },
+  };
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === 'localhost';
+}
+
+/**
+ * Verifies that a local Agent turn's MCP endpoint targets `/mcp` on the active
+ * authorized Studio origin (allowing `127.0.0.1` <-> `localhost` loopback parity
+ * on the same HTTP port for local dev). Prevents forwarding ephemeral bearer
+ * tokens or CLI traffic to unrelated third-party hosts.
+ */
+export function isAllowedLocalAgentMcpUrl(
+  mcpUrl: string,
+  callerOrigin: string | undefined,
+): boolean {
+  if (!callerOrigin?.trim()) return false;
+  try {
+    const target = new URL(mcpUrl);
+    const caller = new URL(callerOrigin);
+    if (target.username || target.password || target.search || target.hash) return false;
+    if (target.pathname !== '/mcp') return false;
+    if (target.protocol !== 'https:' && !(target.protocol === 'http:' && isLoopbackHost(target.hostname))) {
+      return false;
+    }
+    if (target.origin === caller.origin) return true;
+    return (
+      target.protocol === 'http:' &&
+      caller.protocol === 'http:' &&
+      target.port === caller.port &&
+      isLoopbackHost(target.hostname) &&
+      isLoopbackHost(caller.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export type LocalAgentCapabilityDeps = {
+  getStatus?: (params: DesktopLocalAgentStatusParams) => Promise<HostInvokeResult<unknown>> | HostInvokeResult<unknown>;
+  getActiveRun?: (
+    params: DesktopLocalAgentGetActiveRunParams,
+  ) =>
+    | Promise<HostInvokeResult<DesktopLocalAgentGetActiveRunResult>>
+    | HostInvokeResult<DesktopLocalAgentGetActiveRunResult>;
+  startTurn?: (
+    params: DesktopLocalAgentStartTurnParams,
+    ctx: CapabilityInvokeContext,
+  ) =>
+    | Promise<HostInvokeResult<DesktopLocalAgentStartTurnResult>>
+    | HostInvokeResult<DesktopLocalAgentStartTurnResult>;
+  abortRun?: (
+    params: DesktopLocalAgentAbortRunParams,
+  ) =>
+    | Promise<HostInvokeResult<DesktopLocalAgentAbortRunResult>>
+    | HostInvokeResult<DesktopLocalAgentAbortRunResult>;
+  getWorkBuddySignIn?: () => Promise<HostInvokeResult<unknown>> | HostInvokeResult<unknown>;
+  startWorkBuddySignIn?: () => Promise<HostInvokeResult<unknown>> | HostInvokeResult<unknown>;
+  cancelWorkBuddySignIn?: (
+    params: DesktopLocalAgentCancelWorkBuddySignInParams,
+  ) => Promise<HostInvokeResult<unknown>> | HostInvokeResult<unknown>;
+  status?: HostCapabilityStatus;
+  reason?: string;
+};
+
+export function createLocalAgentCapabilityModule(
+  deps: LocalAgentCapabilityDeps,
+): CapabilityModule {
+  return {
+    name: HOST_CAPABILITIES.LOCAL_AGENT,
+    version: HOST_CAPABILITY_VERSIONS[HOST_CAPABILITIES.LOCAL_AGENT],
+    status: deps.status ?? 'available',
+    ...(deps.reason !== undefined ? { reason: deps.reason } : {}),
+    events: ['event'],
+    methods: {
+      getStatus: {
+        handler: async params => {
+          const checked = validateHostMethodParams<DesktopLocalAgentStatusParams>(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'getStatus',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.getStatus) {
+            return hostErr('UNSUPPORTED', 'Local Agent status is not supported in this host');
+          }
+          return deps.getStatus(checked.data);
+        },
+      },
+      getActiveRun: {
+        handler: async params => {
+          const checked = validateHostMethodParams<DesktopLocalAgentGetActiveRunParams>(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'getActiveRun',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.getActiveRun) {
+            return hostErr('UNSUPPORTED', 'Local Agent active-run lookup is not supported in this host');
+          }
+          return deps.getActiveRun(checked.data);
+        },
+      },
+      startTurn: {
+        handler: async (params, ctx) => {
+          const checked = validateHostMethodParams<DesktopLocalAgentStartTurnParams>(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'startTurn',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!isAllowedLocalAgentMcpUrl(checked.data.mcp.mcpUrl, ctx.origin)) {
+            return hostErr(
+              'ORIGIN_DENIED',
+              'Local Agent MCP endpoint must match the active Studio origin (/mcp)',
+            );
+          }
+          if (!deps.startTurn) {
+            return hostErr('UNSUPPORTED', 'Local Agent execution is not supported in this host');
+          }
+          return deps.startTurn(checked.data, ctx);
+        },
+      },
+      abortRun: {
+        handler: async params => {
+          const checked = validateHostMethodParams<DesktopLocalAgentAbortRunParams>(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'abortRun',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.abortRun) {
+            return hostErr('UNSUPPORTED', 'Local Agent abort is not supported in this host');
+          }
+          return deps.abortRun(checked.data);
+        },
+      },
+      getWorkBuddySignIn: {
+        handler: async params => {
+          const checked = validateHostMethodParams(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'getWorkBuddySignIn',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.getWorkBuddySignIn) {
+            return hostErr('UNSUPPORTED', 'WorkBuddy sign-in is not supported in this host');
+          }
+          return deps.getWorkBuddySignIn();
+        },
+      },
+      startWorkBuddySignIn: {
+        handler: async params => {
+          const checked = validateHostMethodParams(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'startWorkBuddySignIn',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.startWorkBuddySignIn) {
+            return hostErr('UNSUPPORTED', 'WorkBuddy sign-in is not supported in this host');
+          }
+          return deps.startWorkBuddySignIn();
+        },
+      },
+      cancelWorkBuddySignIn: {
+        handler: async params => {
+          const checked = validateHostMethodParams<DesktopLocalAgentCancelWorkBuddySignInParams>(
+            HOST_CAPABILITIES.LOCAL_AGENT,
+            'cancelWorkBuddySignIn',
+            params,
+          );
+          if (!checked.ok) return checked;
+          if (!deps.cancelWorkBuddySignIn) {
+            return hostErr('UNSUPPORTED', 'WorkBuddy sign-in is not supported in this host');
+          }
+          return deps.cancelWorkBuddySignIn(checked.data);
         },
       },
     },

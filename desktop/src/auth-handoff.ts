@@ -342,7 +342,7 @@ const CALLBACK_SUCCESS_HTML = `<!doctype html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenDesign Sign-In</title>
+    <title>LXZH Motion Sign-In</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -395,7 +395,7 @@ const CALLBACK_SUCCESS_HTML = `<!doctype html>
   <body>
     <main>
       <h1>Sign-in complete</h1>
-      <p>Sign-in complete — you can close this tab and return to OpenDesign.</p>
+      <p>Sign-in complete — you can close this tab and return to LXZH Motion.</p>
     </main>
   </body>
 </html>
@@ -406,7 +406,7 @@ const CALLBACK_ERROR_HTML = `<!doctype html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenDesign Sign-In Error</title>
+    <title>LXZH Motion Sign-In Error</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -459,7 +459,7 @@ const CALLBACK_ERROR_HTML = `<!doctype html>
   <body>
     <main>
       <h1>Sign-in verification failed</h1>
-      <p>Could not verify this sign-in callback. You can close this tab and retry in OpenDesign.</p>
+      <p>Could not verify this sign-in callback. You can close this tab and retry in LXZH Motion.</p>
     </main>
   </body>
 </html>

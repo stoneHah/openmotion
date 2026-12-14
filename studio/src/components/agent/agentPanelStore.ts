@@ -10,8 +10,11 @@ import {
   type LocalAgentProviderId,
   type LocalAgentToolStep,
 } from '../../../../shared/local-agent-chat';
+import type { MemoryEventRecord, RecalledMemorySummary } from '../../../../shared/memory';
+import { listMemoryEvents, undoMemoryEvent } from '../../motion/memoryClient';
 import {
   abortLocalAgentRun,
+  attachDesktopLocalAgentRun,
   fetchLocalAgentHistory,
   fetchLocalAgentStatus,
   resetLocalAgentThread,
@@ -26,6 +29,8 @@ export interface ProjectAgentState {
   readonly running: boolean;
   readonly activeRunId: string | null;
   readonly error: string | null;
+  readonly useMemory: boolean;
+  readonly memoryEvents: readonly MemoryEventRecord[];
 }
 
 const EMPTY_PROJECT_STATE: ProjectAgentState = {
@@ -36,6 +41,8 @@ const EMPTY_PROJECT_STATE: ProjectAgentState = {
   running: false,
   activeRunId: null,
   error: null,
+  useMemory: true,
+  memoryEvents: [],
 };
 
 export interface PendingAgentPrompt {
@@ -226,6 +233,9 @@ interface AgentPanelStoreState {
   setColumnWidth: (width: number) => void;
   setMode: (mode: AgentWorkflowMode) => void;
   setIncludeContext: (include: boolean) => void;
+  setProjectUseMemory: (projectId: string, useMemory: boolean) => void;
+  refreshProjectMemoryEvents: (projectId: string) => Promise<void>;
+  undoMessageMemoryEvent: (projectId: string, messageId: string, eventId: string) => Promise<void>;
   queuePendingPrompt: (entry: {
     projectId: string;
     prompt: string;
@@ -245,12 +255,310 @@ interface AgentPanelStoreState {
 }
 
 const activeControllers = new Map<string, AbortController>();
+const projectRefreshHandlers = new Map<string, () => void>();
+
+export function registerProjectRefreshHandler(projectId: string, handler: () => void): () => void {
+  projectRefreshHandlers.set(projectId, handler);
+  return () => {
+    if (projectRefreshHandlers.get(projectId) === handler) {
+      projectRefreshHandlers.delete(projectId);
+    }
+  };
+}
+
+function triggerProjectRefresh(projectId: string, fallback?: () => void): void {
+  const registered = projectRefreshHandlers.get(projectId);
+  if (registered) {
+    registered();
+    return;
+  }
+  if (projectRefreshHandlers.size === 0) {
+    fallback?.();
+  }
+}
 
 function makeClientId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID()}`;
   }
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function mergeUniqueRecalled(
+  existing: readonly RecalledMemorySummary[] | undefined,
+  incoming: readonly RecalledMemorySummary[],
+): readonly RecalledMemorySummary[] {
+  if (!existing || existing.length === 0) return [...incoming];
+  const seen = new Set(existing.map((item) => item.id));
+  const out = [...existing];
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function mergeUniqueMemoryEvents(
+  existing: readonly MemoryEventRecord[] | undefined,
+  incoming: readonly MemoryEventRecord[],
+): readonly MemoryEventRecord[] {
+  if (!existing || existing.length === 0) return [...incoming];
+  const seen = new Set(existing.map((item) => item.id));
+  const out = [...existing];
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function createTurnStreamController(params: {
+  readonly set: (updater: (state: AgentPanelStoreState) => Partial<AgentPanelStoreState>) => void;
+  readonly projectId: string;
+  readonly assistantMsgId: string;
+  readonly provider: LocalAgentProviderId;
+  readonly initialSawToolCalls?: boolean;
+  readonly preferLongerCompletedText?: boolean;
+  readonly onToolsCompleted?: () => void;
+  readonly onMemoryToolsCompleted?: (messageId: string, runId: string) => void;
+}) {
+  const {
+    set,
+    projectId,
+    assistantMsgId,
+    provider,
+    preferLongerCompletedText = false,
+    onToolsCompleted,
+    onMemoryToolsCompleted,
+  } = params;
+  let sawToolCalls = Boolean(params.initialSawToolCalls);
+  let sawMemoryToolCalls = false;
+  let sawTerminalEvent = false;
+
+  const updateAssistant = (updater: (msg: LocalAgentChatMessage) => LocalAgentChatMessage) => {
+    set((state) => {
+      const prev = getProjectSlice(state.byProject, projectId);
+      const nextMessages = prev.messages.map((msg) => (msg.id === assistantMsgId ? updater(msg) : msg));
+      return {
+        byProject: {
+          ...state.byProject,
+          [projectId]: {
+            ...prev,
+            messages: nextMessages,
+          },
+        },
+      };
+    });
+  };
+
+  const handleEvent = (event: AgentStreamEvent) => {
+    switch (event.type) {
+      case 'run_started':
+        set((state) => {
+          const prev = getProjectSlice(state.byProject, projectId);
+          const nextMessages = prev.messages.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  runId: event.runId,
+                  ...(event.recalledMemories && event.recalledMemories.length > 0
+                    ? { recalledMemories: mergeUniqueRecalled(msg.recalledMemories, event.recalledMemories) }
+                    : {}),
+                }
+              : msg,
+          );
+          return {
+            byProject: {
+              ...state.byProject,
+              [projectId]: {
+                ...prev,
+                activeRunId: event.runId,
+                messages: nextMessages,
+                threads: event.cliSessionId
+                  ? { ...prev.threads, [event.provider]: event.cliSessionId }
+                  : prev.threads,
+              },
+            },
+          };
+        });
+        break;
+
+      case 'memory_recalled':
+        if (event.memories.length > 0) {
+          updateAssistant((msg) => ({
+            ...msg,
+            runId: msg.runId ?? event.runId,
+            recalledMemories: mergeUniqueRecalled(msg.recalledMemories, event.memories),
+          }));
+        }
+        break;
+
+      case 'memory_saved':
+        if (event.events.length > 0) {
+          updateAssistant((msg) => ({
+            ...msg,
+            runId: msg.runId ?? event.runId,
+            memoryEvents: mergeUniqueMemoryEvents(msg.memoryEvents, event.events),
+          }));
+        }
+        break;
+
+      case 'text_delta':
+        updateAssistant((msg) => ({
+          ...msg,
+          content: msg.content + event.delta,
+        }));
+        break;
+
+      case 'thinking_delta':
+        updateAssistant((msg) => ({
+          ...msg,
+          thinking: (msg.thinking ?? '') + event.delta,
+        }));
+        break;
+
+      case 'tool_call':
+        sawToolCalls = true;
+        if (/memory/i.test(event.name)) {
+          sawMemoryToolCalls = true;
+        }
+        updateAssistant((msg) => {
+          const existing = msg.toolSteps ?? [];
+          const already = existing.find((step) => step.callId === event.callId);
+          if (already) {
+            if (!event.inputPreview || already.inputPreview === event.inputPreview) return msg;
+            return {
+              ...msg,
+              toolSteps: existing.map((step) =>
+                step.callId === event.callId ? { ...step, inputPreview: event.inputPreview } : step,
+              ),
+            };
+          }
+          const nextStep: LocalAgentToolStep = {
+            callId: event.callId,
+            name: event.name,
+            status: 'running',
+            inputPreview: event.inputPreview,
+            startedAt: Date.now(),
+          };
+          return { ...msg, toolSteps: [...existing, nextStep] };
+        });
+        break;
+
+      case 'tool_result':
+        if (/memory/i.test(event.name)) {
+          sawMemoryToolCalls = true;
+        }
+        updateAssistant((msg) => {
+          const existing = msg.toolSteps ?? [];
+          const found = existing.some((step) => step.callId === event.callId);
+          const nextSteps: LocalAgentToolStep[] = found
+            ? existing.map((step) =>
+                step.callId === event.callId
+                  ? {
+                      ...step,
+                      status: event.ok ? 'done' : 'error',
+                      summary: event.summary,
+                      finishedAt: Date.now(),
+                    }
+                  : step,
+              )
+            : [
+                ...existing,
+                {
+                  callId: event.callId,
+                  name: event.name,
+                  status: event.ok ? 'done' : 'error',
+                  summary: event.summary,
+                  startedAt: Date.now(),
+                  finishedAt: Date.now(),
+                },
+              ];
+          return { ...msg, toolSteps: nextSteps };
+        });
+        break;
+
+      case 'run_completed':
+        sawTerminalEvent = true;
+        set((state) => {
+          const prev = getProjectSlice(state.byProject, projectId);
+          const nextMessages = prev.messages.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  id: event.messageId || msg.id,
+                  content:
+                    preferLongerCompletedText && event.text && event.text.length >= msg.content.length
+                      ? event.text
+                      : msg.content || event.text,
+                }
+              : msg,
+          );
+          return {
+            byProject: {
+              ...state.byProject,
+              [projectId]: {
+                ...prev,
+                running: false,
+                activeRunId: null,
+                messages: nextMessages,
+                threads: event.cliSessionId
+                  ? { ...prev.threads, [provider]: event.cliSessionId }
+                  : prev.threads,
+              },
+            },
+          };
+        });
+        if (sawToolCalls) {
+          triggerProjectRefresh(projectId, onToolsCompleted);
+        }
+        if (sawMemoryToolCalls) {
+          onMemoryToolsCompleted?.(event.messageId || assistantMsgId, event.runId);
+        }
+        break;
+
+      case 'run_aborted':
+        sawTerminalEvent = true;
+        updateAssistant((msg) => ({ ...msg, aborted: true }));
+        set((state) => {
+          const prev = getProjectSlice(state.byProject, projectId);
+          return {
+            byProject: {
+              ...state.byProject,
+              [projectId]: { ...prev, running: false, activeRunId: null },
+            },
+          };
+        });
+        break;
+
+      case 'run_failed':
+        sawTerminalEvent = true;
+        updateAssistant((msg) => ({ ...msg, error: event.error }));
+        set((state) => {
+          const prev = getProjectSlice(state.byProject, projectId);
+          return {
+            byProject: {
+              ...state.byProject,
+              [projectId]: { ...prev, running: false, activeRunId: null, error: event.error },
+            },
+          };
+        });
+        break;
+
+      case 'stage_update':
+      case 'artifact_card':
+        // Phase 2 (Form B) structured UI hooks — safely ignored in Phase 1.
+        break;
+    }
+  };
+
+  return {
+    updateAssistant,
+    handleEvent,
+    hasTerminalEvent: () => sawTerminalEvent,
+  };
 }
 
 function getProjectSlice(byProject: Record<string, ProjectAgentState>, projectId: string): ProjectAgentState {
@@ -339,25 +647,108 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
 
     try {
       const history = await fetchLocalAgentHistory(projectId);
+      const activeRun = history.activeRun;
+      const shouldAttach = Boolean(activeRun && !activeControllers.has(projectId));
+      const assistantMsgId = shouldAttach ? makeClientId('assistant') : null;
+      let attached = false;
+
       set((state) => {
         const latest = getProjectSlice(state.byProject, projectId);
         // Do not clobber an active local stream if the user sent a turn while loading.
         if (latest.running) return state;
+        const nextMessages: LocalAgentChatMessage[] = [...history.messages];
+        if (activeRun && assistantMsgId) {
+          attached = true;
+          nextMessages.push({
+            id: assistantMsgId,
+            role: 'assistant',
+            content: activeRun.text ?? '',
+            createdAt: activeRun.startedAt ?? new Date().toISOString(),
+            provider: activeRun.provider,
+            thinking: activeRun.thinking ?? '',
+            toolSteps: activeRun.toolSteps ? [...activeRun.toolSteps] : [],
+          });
+        }
         return {
           byProject: {
             ...state.byProject,
             [projectId]: {
+              ...latest,
               loaded: true,
               loadingHistory: false,
-              messages: history.messages,
+              messages: nextMessages,
               threads: history.threads,
-              running: Boolean(history.activeRun),
-              activeRunId: history.activeRun?.runId ?? null,
+              running: Boolean(activeRun),
+              activeRunId: activeRun?.runId ?? null,
               error: null,
             },
           },
         };
       });
+
+      if (attached && activeRun && assistantMsgId && !activeControllers.has(projectId)) {
+        const controller = new AbortController();
+        activeControllers.set(projectId, controller);
+        const turnStream = createTurnStreamController({
+          set,
+          projectId,
+          assistantMsgId,
+          provider: activeRun.provider,
+          initialSawToolCalls: Boolean(activeRun.toolSteps && activeRun.toolSteps.length > 0),
+          preferLongerCompletedText: true,
+        });
+
+        void attachDesktopLocalAgentRun(
+          { projectId, runId: activeRun.runId, provider: activeRun.provider },
+          turnStream.handleEvent,
+          controller.signal,
+        )
+          .then((result) => {
+            if (result === 'already_finished') {
+              if (activeControllers.get(projectId) === controller) {
+                activeControllers.delete(projectId);
+              }
+              set((state) => {
+                const prev = getProjectSlice(state.byProject, projectId);
+                return {
+                  byProject: {
+                    ...state.byProject,
+                    [projectId]: { ...prev, running: false, activeRunId: null },
+                  },
+                };
+              });
+              void get().loadProjectHistory(projectId);
+              return;
+            }
+            if (result === 'completed' && !turnStream.hasTerminalEvent()) {
+              set((state) => {
+                const prev = getProjectSlice(state.byProject, projectId);
+                return {
+                  byProject: {
+                    ...state.byProject,
+                    [projectId]: { ...prev, running: false, activeRunId: null },
+                  },
+                };
+              });
+            }
+          })
+          .catch(() => {
+            set((state) => {
+              const prev = getProjectSlice(state.byProject, projectId);
+              return {
+                byProject: {
+                  ...state.byProject,
+                  [projectId]: { ...prev, running: false, activeRunId: null },
+                },
+              };
+            });
+          })
+          .finally(() => {
+            if (activeControllers.get(projectId) === controller) {
+              activeControllers.delete(projectId);
+            }
+          });
+      }
     } catch (error) {
       set((state) => ({
         byProject: {
@@ -473,6 +864,90 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
     set({ includeContext });
   },
 
+  setProjectUseMemory(projectId, useMemory) {
+    if (!projectId) return;
+    set((state) => {
+      const prev = getProjectSlice(state.byProject, projectId);
+      return {
+        byProject: {
+          ...state.byProject,
+          [projectId]: {
+            ...prev,
+            useMemory,
+          },
+        },
+      };
+    });
+  },
+
+  async refreshProjectMemoryEvents(projectId) {
+    if (!projectId) return;
+    try {
+      const events = await listMemoryEvents({ projectId, limit: 50 });
+      const writeEventsByRunId = new Map<string, MemoryEventRecord[]>();
+      for (const ev of events) {
+        if (
+          !ev.runId ||
+          (ev.eventType !== 'created' && ev.eventType !== 'proposed' && ev.eventType !== 'superseded')
+        ) {
+          continue;
+        }
+        const list = writeEventsByRunId.get(ev.runId) ?? [];
+        list.push(ev);
+        writeEventsByRunId.set(ev.runId, list);
+      }
+      set((state) => {
+        const prev = getProjectSlice(state.byProject, projectId);
+        return {
+          byProject: {
+            ...state.byProject,
+            [projectId]: {
+              ...prev,
+              memoryEvents: events,
+              messages:
+                writeEventsByRunId.size > 0
+                  ? prev.messages.map((msg) => {
+                      const matched = msg.runId ? writeEventsByRunId.get(msg.runId) : undefined;
+                      if (!matched || matched.length === 0) return msg;
+                      return {
+                        ...msg,
+                        memoryEvents: mergeUniqueMemoryEvents(msg.memoryEvents, matched),
+                      };
+                    })
+                  : prev.messages,
+            },
+          },
+        };
+      });
+    } catch {
+      // Non-critical sidebar feedback; ignore transient failures.
+    }
+  },
+
+  async undoMessageMemoryEvent(projectId, messageId, eventId) {
+    await undoMemoryEvent(eventId);
+    set((state) => {
+      const prev = getProjectSlice(state.byProject, projectId);
+      return {
+        byProject: {
+          ...state.byProject,
+          [projectId]: {
+            ...prev,
+            memoryEvents: prev.memoryEvents.filter((ev) => ev.id !== eventId),
+            messages: prev.messages.map((msg) =>
+              msg.id === messageId
+                ? {
+                    ...msg,
+                    memoryEvents: (msg.memoryEvents ?? []).filter((ev) => ev.id !== eventId),
+                  }
+                : msg,
+            ),
+          },
+        },
+      };
+    });
+  },
+
   setColumnOpen(open) {
     set((state) => {
       persistColumnState({ open, width: state.columnWidth });
@@ -533,10 +1008,12 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
     if (slice.running) return;
 
     const { provider, modelByProvider, mode, includeContext } = get();
+    const useMemory = slice.useMemory;
     const selectedModel = modelByProvider[provider]?.trim() || undefined;
     const userMsgId = makeClientId('user');
     const assistantMsgId = makeClientId('assistant');
     const nowIso = new Date().toISOString();
+    const turnStartedMs = Date.now() - 1000;
 
     const userMsg: LocalAgentChatMessage = {
       id: userMsgId,
@@ -578,181 +1055,50 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
       };
     });
 
-    let sawToolCalls = false;
-    let sawTerminalEvent = false;
-
-    const updateAssistant = (updater: (msg: LocalAgentChatMessage) => LocalAgentChatMessage) => {
-      set((state) => {
-        const prev = getProjectSlice(state.byProject, projectId);
-        const nextMessages = prev.messages.map((msg) => (msg.id === assistantMsgId ? updater(msg) : msg));
-        return {
-          byProject: {
-            ...state.byProject,
-            [projectId]: {
-              ...prev,
-              messages: nextMessages,
-            },
-          },
-        };
-      });
-    };
-
-    const handleEvent = (event: AgentStreamEvent) => {
-      switch (event.type) {
-        case 'run_started':
-          set((state) => {
-            const prev = getProjectSlice(state.byProject, projectId);
-            return {
-              byProject: {
-                ...state.byProject,
-                [projectId]: {
-                  ...prev,
-                  activeRunId: event.runId,
-                  threads: event.cliSessionId
-                    ? { ...prev.threads, [event.provider]: event.cliSessionId }
-                    : prev.threads,
-                },
-              },
-            };
-          });
-          break;
-
-        case 'text_delta':
-          updateAssistant((msg) => ({
-            ...msg,
-            content: msg.content + event.delta,
-          }));
-          break;
-
-        case 'thinking_delta':
-          updateAssistant((msg) => ({
-            ...msg,
-            thinking: (msg.thinking ?? '') + event.delta,
-          }));
-          break;
-
-        case 'tool_call':
-          sawToolCalls = true;
-          updateAssistant((msg) => {
-            const existing = msg.toolSteps ?? [];
-            const already = existing.find((step) => step.callId === event.callId);
-            if (already) {
-              if (!event.inputPreview || already.inputPreview === event.inputPreview) return msg;
+    const turnStream = createTurnStreamController({
+      set,
+      projectId,
+      assistantMsgId,
+      provider,
+      onToolsCompleted,
+      onMemoryToolsCompleted: (finalMessageId, runId) => {
+        void listMemoryEvents({ projectId, limit: 25 })
+          .then((events) => {
+            const writeEvents = events.filter((ev) => {
+              if (ev.eventType !== 'created' && ev.eventType !== 'proposed' && ev.eventType !== 'superseded') {
+                return false;
+              }
+              if (ev.runId && ev.runId === runId) return true;
+              const ts = Date.parse(ev.createdAt);
+              return Number.isFinite(ts) && ts >= turnStartedMs;
+            });
+            set((state) => {
+              const prev = getProjectSlice(state.byProject, projectId);
               return {
-                ...msg,
-                toolSteps: existing.map((step) =>
-                  step.callId === event.callId ? { ...step, inputPreview: event.inputPreview } : step,
-                ),
-              };
-            }
-            const nextStep: LocalAgentToolStep = {
-              callId: event.callId,
-              name: event.name,
-              status: 'running',
-              inputPreview: event.inputPreview,
-              startedAt: Date.now(),
-            };
-            return { ...msg, toolSteps: [...existing, nextStep] };
-          });
-          break;
-
-        case 'tool_result':
-          updateAssistant((msg) => {
-            const existing = msg.toolSteps ?? [];
-            const found = existing.some((step) => step.callId === event.callId);
-            const nextSteps: LocalAgentToolStep[] = found
-              ? existing.map((step) =>
-                  step.callId === event.callId
-                    ? {
-                        ...step,
-                        status: event.ok ? 'done' : 'error',
-                        summary: event.summary,
-                        finishedAt: Date.now(),
-                      }
-                    : step,
-                )
-              : [
-                  ...existing,
-                  {
-                    callId: event.callId,
-                    name: event.name,
-                    status: event.ok ? 'done' : 'error',
-                    summary: event.summary,
-                    startedAt: Date.now(),
-                    finishedAt: Date.now(),
+                byProject: {
+                  ...state.byProject,
+                  [projectId]: {
+                    ...prev,
+                    memoryEvents: events,
+                    messages:
+                      writeEvents.length > 0
+                        ? prev.messages.map((msg) =>
+                            msg.id === finalMessageId || msg.id === assistantMsgId
+                              ? {
+                                  ...msg,
+                                  memoryEvents: mergeUniqueMemoryEvents(msg.memoryEvents, writeEvents),
+                                }
+                              : msg,
+                          )
+                        : prev.messages,
                   },
-                ];
-            return { ...msg, toolSteps: nextSteps };
-          });
-          break;
-
-        case 'run_completed':
-          sawTerminalEvent = true;
-          set((state) => {
-            const prev = getProjectSlice(state.byProject, projectId);
-            const nextMessages = prev.messages.map((msg) =>
-              msg.id === assistantMsgId
-                ? {
-                    ...msg,
-                    id: event.messageId || msg.id,
-                    content: msg.content || event.text,
-                  }
-                : msg,
-            );
-            return {
-              byProject: {
-                ...state.byProject,
-                [projectId]: {
-                  ...prev,
-                  running: false,
-                  activeRunId: null,
-                  messages: nextMessages,
-                  threads: event.cliSessionId
-                    ? { ...prev.threads, [provider]: event.cliSessionId }
-                    : prev.threads,
                 },
-              },
-            };
-          });
-          if (sawToolCalls) {
-            onToolsCompleted?.();
-          }
-          break;
-
-        case 'run_aborted':
-          sawTerminalEvent = true;
-          updateAssistant((msg) => ({ ...msg, aborted: true }));
-          set((state) => {
-            const prev = getProjectSlice(state.byProject, projectId);
-            return {
-              byProject: {
-                ...state.byProject,
-                [projectId]: { ...prev, running: false, activeRunId: null },
-              },
-            };
-          });
-          break;
-
-        case 'run_failed':
-          sawTerminalEvent = true;
-          updateAssistant((msg) => ({ ...msg, error: event.error }));
-          set((state) => {
-            const prev = getProjectSlice(state.byProject, projectId);
-            return {
-              byProject: {
-                ...state.byProject,
-                [projectId]: { ...prev, running: false, activeRunId: null, error: event.error },
-              },
-            };
-          });
-          break;
-
-        case 'stage_update':
-        case 'artifact_card':
-          // Phase 2 (Form B) structured UI hooks — safely ignored in Phase 1.
-          break;
-      }
-    };
+              };
+            });
+          })
+          .catch(() => {});
+      },
+    });
 
     try {
       await streamLocalAgentTurn(
@@ -761,14 +1107,15 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
           provider,
           mode,
           prompt: trimmed,
+          useMemory,
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(includeContext && editorContext ? { editorContext } : {}),
           ...(attachmentPaths && attachmentPaths.length > 0 ? { attachmentPaths } : {}),
         },
-        handleEvent,
+        turnStream.handleEvent,
         controller.signal,
       );
-      if (!sawTerminalEvent) {
+      if (!turnStream.hasTerminalEvent()) {
         set((state) => {
           const prev = getProjectSlice(state.byProject, projectId);
           return {
@@ -782,7 +1129,7 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
     } catch (error) {
       const aborted = controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError');
       if (aborted) {
-        updateAssistant((msg) => ({ ...msg, aborted: true }));
+        turnStream.updateAssistant((msg) => ({ ...msg, aborted: true }));
         set((state) => {
           const prev = getProjectSlice(state.byProject, projectId);
           return {
@@ -794,7 +1141,7 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
         });
       } else {
         const message = error instanceof Error ? error.message : String(error);
-        updateAssistant((msg) => ({ ...msg, error: message }));
+        turnStream.updateAssistant((msg) => ({ ...msg, error: message }));
         set((state) => {
           const prev = getProjectSlice(state.byProject, projectId);
           return {
@@ -806,7 +1153,9 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
         });
       }
     } finally {
-      activeControllers.delete(projectId);
+      if (activeControllers.get(projectId) === controller) {
+        activeControllers.delete(projectId);
+      }
     }
   },
 

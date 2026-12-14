@@ -74,6 +74,7 @@ import {
   createAuthRoutes,
   createDevTenantProvisioner,
   createEphemeralPat,
+  revokeEphemeralPat,
   createPgAuthStore,
   createRedisAuthCache,
   getAuthContext,
@@ -133,7 +134,8 @@ import { createAssetRoutes } from '../routes/assets.ts';
 import { createCatalogRoutes } from '../routes/catalog.ts';
 import { createExportRoutes } from '../routes/exports.ts';
 import { createGameCatalogRoutes } from '../routes/games.ts';
-import { createLocalAgentRoutes } from '../routes/local-agent.ts';
+import { createAgentBridgeRoutes, createLocalAgentRoutes } from '../routes/local-agent.ts';
+import { createMemoryRoutes } from '../routes/memories.ts';
 import { createModelRoutes, type MediaJobPort } from '../routes/models.ts';
 import { createBillingRoutes } from '../routes/billing.ts';
 import { createOnboardingRoutes } from '../routes/onboarding.ts';
@@ -147,6 +149,9 @@ import { ExportService } from '../services/export-service.ts';
 import { GameAssetSearchService } from '../services/game-asset-search-service.ts';
 import { GameCatalogService } from '../services/game-catalog-service.ts';
 import { LocalAgentRunnerService } from '../services/local-agent/index.ts';
+import { createTextEmbeddingService, type TextEmbeddingService } from '../services/embedding-service.ts';
+import { MemorySearchService } from '../services/memory-search-service.ts';
+import { MemoryService } from '../services/memory-service.ts';
 import {
   createPlatformModelGateway,
   gatewayCallContextFromAuth,
@@ -347,7 +352,8 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
 const ACTIVE_JOB_STATES = ['queued', 'running', 'cancelling'] as const;
 
 export type ApiQueuesPort = StudioQueuesPort &
-  Pick<QueueService, 'enqueueMediaIngest' | 'enqueueMediaGenerate' | 'enqueueRenderExport' | 'renderExport'>;
+  Pick<QueueService, 'enqueueMediaIngest' | 'enqueueMediaGenerate' | 'enqueueRenderExport' | 'renderExport'> &
+  Partial<Pick<QueueService, 'enqueueMemoryExtract'>>;
 
 export type ApiEventBusPort = StudioEventBusPort &
   McpEventBusPort & {
@@ -381,6 +387,9 @@ export interface CreateApiAppDeps {
   readonly gameAssetSearch?: GameAssetSearchService;
   readonly gameAssetSearchFetcher?: typeof fetch;
   readonly localAgentRunner?: LocalAgentRunnerService;
+  readonly embedding?: TextEmbeddingService;
+  readonly memory?: MemoryService;
+  readonly memorySearch?: MemorySearchService;
   readonly checkDbHealth?: () => Promise<boolean>;
   readonly checkRedisHealth?: () => Promise<boolean>;
   readonly checkStorageHealth?: () => Promise<boolean>;
@@ -405,6 +414,9 @@ export interface ApiAppServices {
   readonly mediaJobs: MediaJobPort;
   readonly mcpDispatcher: McpToolDispatcher;
   readonly localAgentRunner: LocalAgentRunnerService;
+  readonly embedding: TextEmbeddingService;
+  readonly memory: MemoryService;
+  readonly memorySearch: MemorySearchService;
 }
 
 export interface ApiServerHandle {
@@ -1441,6 +1453,8 @@ function createMcpDomainPorts(deps: {
   archives: ProjectArchiveService;
   importAssets: CloudImportAssetsService;
   gateway: PlatformModelGateway;
+  memory: MemoryService;
+  memorySearch: MemorySearchService;
   mediaJobs: MediaJobPort & {
     handleMediaAction(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   };
@@ -2280,6 +2294,8 @@ function createMcpDomainPorts(deps: {
     mediaJobs: deps.mediaJobs,
     importAssets: deps.importAssets,
     gateway: deps.gateway,
+    memory: deps.memory,
+    memorySearch: deps.memorySearch,
     async getWorkspaceDefaultModels(workspaceId) {
       const ws = await deps.authStore.findWorkspaceById(workspaceId);
       return (ws?.defaultModels ?? {}) as Record<string, string | undefined>;
@@ -2427,6 +2443,9 @@ export function createApiApp(deps: CreateApiAppDeps): {
     config,
   });
   const mediaJobs = createCloudMediaJobsPort({ db, queues, eventBus, assets, cloudTracking });
+  const embedding = deps.embedding ?? createTextEmbeddingService(config);
+  const memory = deps.memory ?? new MemoryService({ db, config, embedding, logger });
+  const memorySearch = deps.memorySearch ?? new MemorySearchService({ db, config, embedding, logger });
 
   const mcpDispatcher = new McpToolDispatcher(
     config,
@@ -2448,6 +2467,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
       archives,
       importAssets,
       gateway,
+      memory,
+      memorySearch,
       mediaJobs,
       cloudTracking,
     }),
@@ -2461,14 +2482,61 @@ export function createApiApp(deps: CreateApiAppDeps): {
       db: deps.db,
       workspace,
       files,
+      memory,
+      memorySearch,
+      ...(deps.queues.enqueueMemoryExtract
+        ? {
+            enqueueMemoryExtract: (payload) => deps.queues.enqueueMemoryExtract!(payload),
+          }
+        : {}),
       logger,
-      resolveMcpConnection: config.AUTH_MODE === 'oidc' ? async auth => {
-        const credential = await createEphemeralPat(authCache, auth, config.LOCAL_AGENT_TURN_TIMEOUT_MS + 60_000);
+      resolveMcpConnection: async (auth, options) => {
+        const credential = await createEphemeralPat(
+          authCache,
+          auth,
+          Math.min(config.LOCAL_AGENT_TURN_TIMEOUT_MS + 60_000, 1_860_000),
+          { embeddedProjectId: options?.projectId },
+        );
         return {
           connection: { mcpUrl: `http://127.0.0.1:${config.PORT}/mcp`, bearerToken: credential.token },
           cleanup: credential.cleanup,
         };
-      } : undefined,
+      },
+      issueClientMcpConnection: async (auth, requestOrigin, options) => {
+        const credential = await createEphemeralPat(
+          authCache,
+          auth,
+          Math.min(config.LOCAL_AGENT_TURN_TIMEOUT_MS + 60_000, 1_860_000),
+          { embeddedProjectId: options?.projectId },
+        );
+        const configuredOrigin = config.APP_PUBLIC_ORIGIN?.trim() || `http://127.0.0.1:${config.PORT}`;
+        let baseOrigin = configuredOrigin;
+        if (requestOrigin?.trim()) {
+          try {
+            const configured = new URL(configuredOrigin);
+            const requested = new URL(requestOrigin.trim());
+            const isLoopback = (host: string) => host === '127.0.0.1' || host === 'localhost';
+            if (
+              requested.origin === configured.origin ||
+              (requested.protocol === configured.protocol &&
+                requested.port === configured.port &&
+                isLoopback(requested.hostname) &&
+                isLoopback(configured.hostname))
+            ) {
+              baseOrigin = requested.origin;
+            }
+          } catch {
+            // keep configured origin
+          }
+        }
+        return {
+          mcpUrl: new URL('/mcp', baseOrigin).href,
+          bearerToken: credential.token,
+        };
+      },
+      revokeClientMcpToken: async (auth, token) => {
+        await revokeEphemeralPat(authCache, auth, token);
+      },
       inspectMediaCapabilities: async auth => {
         const models = await gateway.listMediaModels(gatewayCallContextFromAuth(auth));
         const audioMusic = models.some(model => model.modality === 'audio' && model.mode === 'text-to-audio');
@@ -2502,6 +2570,9 @@ export function createApiApp(deps: CreateApiAppDeps): {
     mediaJobs,
     mcpDispatcher,
     localAgentRunner,
+    embedding,
+    memory,
+    memorySearch,
   };
 
   const amrIdentity =
@@ -3341,6 +3412,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
   app.use('/motion-api/account/*', authWithWelcome);
   app.use('/motion-api/local-agent/*', authWithWelcome);
   app.use('/motion-api/billing/*', authWithWelcome);
+  app.use('/motion-api/agent-bridge/*', authWithWelcome);
+  app.use('/motion-api/memories/*', authWithWelcome);
 
   app.route(
     '/',
@@ -3379,6 +3452,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
     }),
   );
   app.route('/motion-api/local-agent', createLocalAgentRoutes({ runner: localAgentRunner }));
+  app.route('/motion-api/agent-bridge', createAgentBridgeRoutes({ runner: localAgentRunner }));
+  app.route('/motion-api/memories', createMemoryRoutes({ memoryService: memory }));
 
   // -------------------------------------------------------------------------
   // 8. Explicit P2 Deferred Routes (`501 FEATURE_DEFERRED_P2`)

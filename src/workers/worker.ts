@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { DelayedError, Worker, type Job } from 'bullmq';
+import { and, eq } from 'drizzle-orm';
 import { VERSION } from '../../shared/version.ts';
 import { createCloudTracking, type CloudTrackingHandle } from '../cloud-tracking.ts';
 import {
@@ -8,10 +9,13 @@ import {
   type BlobGcJobName,
   type MediaGenerateJobName,
   type MediaIngestJobName,
+  type MemoryExtractJobName,
   type RenderExportJobName,
 } from '../contracts/jobs.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import { createDbHandle, type Database } from '../db/client.ts';
+import { asUpdate } from '../db/helpers.ts';
+import { jobs } from '../db/schema/jobs.ts';
 import type { AppConfig } from '../infra/config.ts';
 import { createLogger, type Logger } from '../infra/logger.ts';
 import {
@@ -20,19 +24,26 @@ import {
   validateBlobGcPayload,
   validateMediaGeneratePayload,
   validateMediaIngestPayload,
+  validateMemoryExtractPayload,
   validateRenderExportPayload,
 } from '../infra/queues.ts';
-import { RedisEventBus, createRedisClient } from '../infra/redis.ts';
+import { RedisEventBus, createRedisClient, jobChannel } from '../infra/redis.ts';
 import { ShutdownCoordinator } from '../infra/shutdown.ts';
 import { StorageService } from '../infra/storage.ts';
 import { RedisCatalogFilmstripBakeState } from '../services/catalog-filmstrip-autobake.ts';
+import { createTextEmbeddingService } from '../services/embedding-service.ts';
+import { MemoryService } from '../services/memory-service.ts';
+import { MockModelGateway } from '../services/mock-model-adapter.ts';
 import { processBlobGcJob } from './blob-gc.ts';
+import { processMemoryExtractJob } from './memory-extract.ts';
 import {
+  isMediaGenerateRateLimitedDelayedResult,
   processMediaGenerateJob,
   type GatewayCallContext,
   type GatewaySubmitInput,
   type GatewayTaskOutput,
   type GatewayTaskPollResult,
+  type MediaGenerateRateLimitState,
   type PlatformModelGateway,
 } from './media-generate.ts';
 import { processMediaIngestJob } from './media-ingest.ts';
@@ -75,6 +86,7 @@ const MINIMAL_MOCK_PNG = Buffer.from(
  */
 function createFallbackWorkerModelGateway(config: AppConfig): PlatformModelGateway {
   if (config.MODEL_GATEWAY_MODE === 'mock') {
+    const mockHelper = new MockModelGateway();
     return {
       providerId: 'opendesign',
       async listMediaModels() {
@@ -107,6 +119,9 @@ function createFallbackWorkerModelGateway(config: AppConfig): PlatformModelGatew
             controller.close();
           },
         });
+      },
+      completeJson(ctx, input) {
+        return mockHelper.completeJson(ctx, input);
       },
     };
   }
@@ -150,11 +165,129 @@ export interface MediaWorkerDeps {
   readonly shutdown: ShutdownCoordinator;
 }
 
+function readMediaGenerateRateLimitState(rawData: unknown): MediaGenerateRateLimitState | undefined {
+  if (!rawData || typeof rawData !== 'object') return undefined;
+  const candidate = (rawData as { _rateLimitState?: unknown })._rateLimitState;
+  if (!candidate || typeof candidate !== 'object') return undefined;
+  const { attempt, firstAtMs } = candidate as { attempt?: unknown; firstAtMs?: unknown };
+  if (
+    typeof attempt === 'number' &&
+    Number.isFinite(attempt) &&
+    attempt > 0 &&
+    typeof firstAtMs === 'number' &&
+    Number.isFinite(firstAtMs) &&
+    firstAtMs > 0
+  ) {
+    return { attempt: Math.floor(attempt), firstAtMs };
+  }
+  return undefined;
+}
+
+async function failOrphanedRateLimitedJob(
+  db: Database,
+  eventBus: Pick<RedisEventBus, 'publish'>,
+  workspaceId: string,
+  jobId: string,
+  delayErr: unknown,
+): Promise<void> {
+  const now = new Date();
+  const errorMessage =
+    delayErr instanceof Error
+      ? `Failed to requeue rate-limited generation job: ${delayErr.message}`
+      : 'Failed to requeue rate-limited generation job';
+  try {
+    const updated = await db
+      .update(jobs)
+      .set(
+        asUpdate(jobs, {
+          state: 'failed',
+          stage: 'failed',
+          failureStage: 'generate',
+          errorCode: 'rate_limited',
+          errorMessage,
+          terminalAt: now,
+          updatedAt: now,
+        }),
+      )
+      .where(
+        and(
+          eq(jobs.id, jobId),
+          eq(jobs.workspaceId, workspaceId),
+          eq(jobs.state, 'queued'),
+          eq(jobs.stage, 'rate_limited_waiting'),
+        ),
+      )
+      .returning({ id: jobs.id, projectId: jobs.projectId });
+    if (updated.length > 0) {
+      await eventBus
+        .publish(jobChannel(jobId), {
+          jobId,
+          workspaceId,
+          projectId: updated[0].projectId ?? null,
+          kind: 'media_generate',
+          state: 'failed',
+          stage: 'failed',
+          progress: 0,
+          ts: now.getTime(),
+          errorCode: 'rate_limited',
+          errorMessage,
+          remoteTerminal: false,
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // Best-effort cleanup if Redis delayed requeue fails.
+  }
+}
+
+export async function runMediaGenerateQueueJob(
+  deps: Pick<MediaWorkerDeps, 'db' | 'storage' | 'logger' | 'workerId' | 'modelGateway' | 'cloudTracking'> & {
+    readonly eventBus: Pick<RedisEventBus, 'publish' | 'subscribe'>;
+  },
+  job: Pick<Job, 'id' | 'name' | 'data' | 'updateData' | 'moveToDelayed'>,
+  token?: string,
+): Promise<Record<string, unknown>> {
+  const name = job.name as MediaGenerateJobName;
+  const validated = validateMediaGeneratePayload(name, job.data);
+  const rateLimitState = readMediaGenerateRateLimitState(job.data);
+  const result = await processMediaGenerateJob(
+    {
+      db: deps.db,
+      storage: deps.storage,
+      eventBus: deps.eventBus,
+      logger: deps.logger.child({ queue: QUEUE_NAMES.mediaGenerate, bullJobId: job.id, jobName: name }),
+      workerId: deps.workerId,
+      gateway: deps.modelGateway,
+      cloudTracking: deps.cloudTracking,
+      rateLimitState,
+      rateLimitRetry: { enabled: Boolean(token) },
+    },
+    name,
+    validated,
+  );
+  if (isMediaGenerateRateLimitedDelayedResult(result) && token) {
+    try {
+      const nextData =
+        job.data && typeof job.data === 'object'
+          ? { ...(job.data as Record<string, unknown>), _rateLimitState: result.rateLimitState }
+          : { ...validated, _rateLimitState: result.rateLimitState };
+      await job.updateData(nextData);
+      await job.moveToDelayed(Date.now() + result.delayMs, token);
+    } catch (delayErr) {
+      await failOrphanedRateLimitedJob(deps.db, deps.eventBus, validated.workspaceId, validated.jobId, delayErr);
+      throw delayErr;
+    }
+    throw new DelayedError();
+  }
+  return result;
+}
+
 /**
  * Start BullMQ consumers for `WORKER_ROLE=media`:
  * - `media-ingest` (`concurrency = config.MEDIA_CONCURRENCY`)
  * - `media-generate` (`concurrency = config.MEDIA_CONCURRENCY`, `attempts: 1`)
  * - `blob-gc` (`concurrency = 1`, repeatable schedulers)
+ * - `memory-extract` (`concurrency = 2`, background Agent memory distillation)
  */
 export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]> {
   const { config, db, storage, eventBus, queues, logger, workerId, modelGateway, cloudTracking, shutdown } = deps;
@@ -163,6 +296,10 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
   const ingestConn = createRedisClient(config.REDIS_URL, 'bullmq');
   const generateConn = createRedisClient(config.REDIS_URL, 'bullmq');
   const gcConn = createRedisClient(config.REDIS_URL, 'bullmq');
+  const memoryExtractConn = createRedisClient(config.REDIS_URL, 'bullmq');
+
+  const embedding = createTextEmbeddingService(config);
+  const memoryService = new MemoryService({ db, config, embedding, logger });
 
   const mediaIngestWorker = new Worker(
     QUEUE_NAMES.mediaIngest,
@@ -192,23 +329,12 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
 
   const mediaGenerateWorker = new Worker(
     QUEUE_NAMES.mediaGenerate,
-    async (job: Job) => {
-      const name = job.name as MediaGenerateJobName;
-      const validated = validateMediaGeneratePayload(name, job.data);
-      return processMediaGenerateJob(
-        {
-          db,
-          storage,
-          eventBus,
-          logger: logger.child({ queue: QUEUE_NAMES.mediaGenerate, bullJobId: job.id, jobName: name }),
-          workerId,
-          gateway: modelGateway,
-          cloudTracking,
-        },
-        name,
-        validated,
-      );
-    },
+    async (job: Job, token?: string) =>
+      runMediaGenerateQueueJob(
+        { db, storage, eventBus, logger, workerId, modelGateway, cloudTracking },
+        job,
+        token,
+      ),
     {
       connection: generateConn,
       concurrency,
@@ -238,7 +364,31 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
     },
   );
 
-  const allWorkers = [mediaIngestWorker, mediaGenerateWorker, blobGcWorker];
+  const memoryExtractWorker = new Worker(
+    QUEUE_NAMES.memoryExtract,
+    async (job: Job) => {
+      const name = job.name as MemoryExtractJobName;
+      const validated = validateMemoryExtractPayload(name, job.data);
+      return processMemoryExtractJob(
+        {
+          db,
+          config,
+          modelGateway,
+          embedding,
+          memoryService,
+          logger: logger.child({ queue: QUEUE_NAMES.memoryExtract, bullJobId: job.id, jobName: name }),
+        },
+        validated,
+      );
+    },
+    {
+      connection: memoryExtractConn,
+      concurrency: 2,
+      lockDuration: 60_000,
+    },
+  );
+
+  const allWorkers = [mediaIngestWorker, mediaGenerateWorker, blobGcWorker, memoryExtractWorker];
   for (const worker of allWorkers) {
     worker.on('failed', (job, error) => {
       logger.error('Media worker job failed', {
@@ -257,7 +407,12 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
 
   // Register LIFO drain hooks: close BullMQ workers cleanly before quitting Redis connections.
   shutdown.register('bullmq-media-connections', async () => {
-    await Promise.allSettled([ingestConn.quit(), generateConn.quit(), gcConn.quit()]);
+    await Promise.allSettled([
+      ingestConn.quit(),
+      generateConn.quit(),
+      gcConn.quit(),
+      memoryExtractConn.quit(),
+    ]);
   });
   shutdown.register('bullmq-media-workers', async () => {
     await Promise.allSettled(allWorkers.map((worker) => worker.close()));
@@ -266,7 +421,12 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
   logger.info('worker-media started', {
     workerId,
     concurrency,
-    queues: [QUEUE_NAMES.mediaIngest, QUEUE_NAMES.mediaGenerate, QUEUE_NAMES.blobGc],
+    queues: [
+      QUEUE_NAMES.mediaIngest,
+      QUEUE_NAMES.mediaGenerate,
+      QUEUE_NAMES.blobGc,
+      QUEUE_NAMES.memoryExtract,
+    ],
     blobGcGraceSeconds: config.BLOB_GC_GRACE_SECONDS,
   });
 

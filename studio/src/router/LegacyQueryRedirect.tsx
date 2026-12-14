@@ -1,4 +1,5 @@
 import { Navigate, useLocation } from 'react-router';
+import { isVideoStudioOnlyMode } from '../../../shared/product-profile';
 import { findLandingScene } from '../../../shared/studio-catalog';
 import { workspacePageHref } from '../motion/workspacePageRouting';
 
@@ -69,6 +70,10 @@ export function resolveLegacyQueryRedirect(
   const canonical = workspacePageHref(`${origin}${current}`, {});
   const parsedCanonical = new URL(canonical, origin);
   if (parsedCanonical.pathname === '/' || canonical === current) return null;
+  if (isVideoStudioOnlyMode() && parsedCanonical.pathname === '/explore') {
+    parsedCanonical.pathname = '/motion';
+    return `${parsedCanonical.pathname}${parsedCanonical.search}${parsedCanonical.hash}`;
+  }
   return canonical;
 }
 

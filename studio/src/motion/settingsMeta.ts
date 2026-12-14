@@ -14,6 +14,7 @@ export const settingsCenterSections: readonly SettingsSectionMeta[] = [
   { id: 'providers', label: 'Model providers', icon: 'brain-line', group: 'Models & connections' },
   { id: 'models', label: 'Default Agent & models', icon: 'box-3-line', group: 'Models & connections' },
   { id: 'local', label: 'Local Agents', icon: 'computer-line', group: 'Models & connections' },
+  { id: 'memory', label: 'Memory', icon: 'bookmark-line', group: 'Models & connections' },
   { id: 'mcp', label: 'MCP · Connect Agent', icon: 'plug-line', group: 'Models & connections' },
   { id: 'general', label: 'General', icon: 'equalizer-line', group: 'Preferences' },
   { id: 'appearance', label: 'Appearance', icon: 'palette-line', group: 'Preferences' },

@@ -117,6 +117,7 @@
 }
 
 .om-inline-editor {
+  position: relative;
   width: 100%;
   min-width: 0;
   white-space: pre-wrap;
@@ -137,8 +138,13 @@
 
 .om-inline-editor[data-empty="true"]::before {
   content: attr(data-placeholder);
+  position: absolute;
+  inset: 0;
+  padding: inherit;
   color: var(--motion-placeholder);
   pointer-events: none;
+  user-select: none;
+  overflow: hidden;
 }
 
 .om-inline-mention {

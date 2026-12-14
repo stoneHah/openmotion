@@ -2,7 +2,7 @@ name: openmotion
 
 services:
   postgres:
-    image: postgres:17-bookworm
+    image: pgvector/pgvector:pg17
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-openmotion}
@@ -220,6 +220,15 @@ services:
       GATEWAY_CREDENTIAL_ENCRYPTION_KEY: ${GATEWAY_CREDENTIAL_ENCRYPTION_KEY:-}
       NEW_API_MODEL_CATALOG_JSON: ${NEW_API_MODEL_CATALOG_JSON:-}
       NEW_API_ASR_MODEL: ${NEW_API_ASR_MODEL:-}
+      NEW_API_MEMORY_MODEL: ${NEW_API_MEMORY_MODEL:-}
+      MEMORY_ENABLED: ${MEMORY_ENABLED:-true}
+      MEMORY_EXTRACTION_ENABLED: ${MEMORY_EXTRACTION_ENABLED:-true}
+      MEMORY_CORE_MAX_CHARS: ${MEMORY_CORE_MAX_CHARS:-4500}
+      MEMORY_RECALL_TIMEOUT_MS: ${MEMORY_RECALL_TIMEOUT_MS:-1500}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
       OPENDESIGN_API_URL: ${OPENDESIGN_API_URL:-https://amr-api.open-design.ai}
       OPENDESIGN_LINK_URL: ${OPENDESIGN_LINK_URL:-https://amr-link.open-design.ai}
       OPENDESIGN_CONSOLE_URL: ${OPENDESIGN_CONSOLE_URL:-https://open-design.ai/cloud}
@@ -296,6 +305,15 @@ services:
       GATEWAY_CREDENTIAL_ENCRYPTION_KEY: ${GATEWAY_CREDENTIAL_ENCRYPTION_KEY:-}
       NEW_API_MODEL_CATALOG_JSON: ${NEW_API_MODEL_CATALOG_JSON:-}
       NEW_API_ASR_MODEL: ${NEW_API_ASR_MODEL:-}
+      NEW_API_MEMORY_MODEL: ${NEW_API_MEMORY_MODEL:-}
+      MEMORY_ENABLED: ${MEMORY_ENABLED:-true}
+      MEMORY_EXTRACTION_ENABLED: ${MEMORY_EXTRACTION_ENABLED:-true}
+      MEMORY_CORE_MAX_CHARS: ${MEMORY_CORE_MAX_CHARS:-4500}
+      MEMORY_RECALL_TIMEOUT_MS: ${MEMORY_RECALL_TIMEOUT_MS:-1500}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
       OPENDESIGN_API_URL: ${OPENDESIGN_API_URL:-https://amr-api.open-design.ai}
       OPENDESIGN_LINK_URL: ${OPENDESIGN_LINK_URL:-https://amr-link.open-design.ai}
       OPENDESIGN_INTERNAL_API_TOKEN: ${OPENDESIGN_INTERNAL_API_TOKEN:-}
@@ -379,6 +397,46 @@ services:
     stop_grace_period: 120s
     security_opt:
       - no-new-privileges:true
+
+  # Optional lightweight CPU local text embedding sidecar (decoupled from New API).
+  # Enable via: `docker compose --profile local-embedding up -d`
+  # and set `EMBEDDING_BASE_URL=http://embedding:8080` in `deploy/.env`.
+  # Listens strictly on the internal Docker network (no host/public port published).
+  embedding:
+    image: ${EMBEDDING_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    profiles: ["local-embedding"]
+    restart: unless-stopped
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --model
+      - /models/${EMBEDDING_MODEL_FILE:-Qwen3-Embedding-0.6B-Q8_0.gguf}
+      - --embeddings
+      - --pooling
+      - ${EMBEDDING_POOLING:-last}
+      - --ctx-size
+      - "${EMBEDDING_CTX_SIZE:-2048}"
+      - --ubatch-size
+      - "${EMBEDDING_UBATCH_SIZE:-512}"
+      - --threads
+      - "${EMBEDDING_THREADS:-4}"
+    volumes:
+      - ${EMBEDDING_MODELS_DIR:-./models/embedding}:/models:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${EMBEDDING_MEM_LIMIT:-1536m}
+    pids_limit: 256
 
 volumes:
   pg_data:
