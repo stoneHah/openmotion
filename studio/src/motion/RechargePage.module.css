@@ -1,11 +1,14 @@
 .page {
+  flex: 1;
+  min-width: 0;
   min-height: 100%;
   overflow: auto;
   background: var(--motion-workspace);
 }
 
 .shell {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--motion-space-20);
   width: min(1040px, 100%);
   margin-inline: auto;
@@ -13,10 +16,15 @@
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--motion-space-12);
+  padding-block: var(--motion-space-8);
+  background: var(--motion-workspace);
 }
 
 .back {
