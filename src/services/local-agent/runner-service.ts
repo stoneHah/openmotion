@@ -14,6 +14,7 @@ import type {
   LocalAgentTurnRequest,
 } from '../../../shared/local-agent-chat.ts';
 import { LOCAL_AGENT_PROVIDERS } from '../../../shared/local-agent-chat.ts';
+import type { RecalledMemorySummary } from '../../../shared/memory.ts';
 import type { AuthContext } from '../../contracts/auth.ts';
 import { CloudError } from '../../contracts/errors.ts';
 import type { Database } from '../../db/client.ts';
@@ -21,6 +22,7 @@ import { asUpdate } from '../../db/helpers.ts';
 import { projects } from '../../db/schema/projects.ts';
 import type { AppConfig } from '../../infra/config.ts';
 import type { Logger } from '../../infra/logger.ts';
+import type { MemoryService } from '../memory-service.ts';
 import { loadProjectOrThrow, type ProjectFilesService } from '../project-files-service.ts';
 import type { WorkspaceService } from '../workspace-service.ts';
 import { ClaudeCliAdapter } from './claude-adapter.ts';
@@ -57,6 +59,7 @@ export interface ClientPreparedTurn {
   readonly mcp: LocalAgentMcpConnection;
   readonly timeoutMs: number;
   readonly attachments: readonly ClientPreparedAttachment[];
+  readonly recalledMemories?: readonly RecalledMemorySummary[];
 }
 
 export interface ClientCompleteTurnInput {
@@ -92,6 +95,7 @@ export interface LocalAgentRunnerDeps {
   readonly db: Database;
   readonly workspace: Pick<WorkspaceService, 'listProjectConversation' | 'appendMessage'>;
   readonly files?: Pick<ProjectFilesService, 'readBinaryFile'>;
+  readonly memory?: Pick<MemoryService, 'buildCoreMemoryContext' | 'recordRecalledMemories'>;
   readonly logger?: Logger;
   readonly adapters?: readonly LocalAgentAdapter[];
   readonly resolveMcpConnection?: (
@@ -118,6 +122,24 @@ function readThreadsFromSourceMeta(
   for (const provider of LOCAL_AGENT_PROVIDERS) {
     const value = record[provider];
     if (typeof value === 'string' && value.trim()) result[provider] = value.trim();
+  }
+  return result;
+}
+
+function readInjectedMemoryIdsFromSourceMeta(
+  sourceMeta: Record<string, unknown> | null | undefined,
+): Partial<Record<LocalAgentProviderId, string[]>> {
+  if (!sourceMeta || typeof sourceMeta !== 'object') return {};
+  const raw = sourceMeta.localAgentInjectedMemoryIds;
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Partial<Record<LocalAgentProviderId, string[]>> = {};
+  const record = raw as Record<string, unknown>;
+  for (const provider of LOCAL_AGENT_PROVIDERS) {
+    const value = record[provider];
+    if (Array.isArray(value)) {
+      const ids = value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+      if (ids.length > 0) result[provider] = [...new Set(ids)];
+    }
   }
   return result;
 }
@@ -304,6 +326,63 @@ export class LocalAgentRunnerService {
     return this.resetProjectThreadInternal(auth, projectId, provider);
   }
 
+  private async persistInjectedMemoryIds(
+    auth: AuthContext,
+    projectId: string,
+    provider: LocalAgentProviderId,
+    memoryIds: readonly string[],
+  ): Promise<void> {
+    if (memoryIds.length === 0) return;
+    const project = await loadProjectOrThrow(this.deps.db, auth.workspaceId, projectId, { auth });
+    const currentMeta =
+      project.sourceMeta && typeof project.sourceMeta === 'object' ? { ...project.sourceMeta } : {};
+    const currentMap = readInjectedMemoryIdsFromSourceMeta(project.sourceMeta);
+    const merged = [...new Set([...(currentMap[provider] ?? []), ...memoryIds])];
+    currentMeta.localAgentInjectedMemoryIds = {
+      ...currentMap,
+      [provider]: merged,
+    };
+
+    await this.deps.db
+      .update(projects)
+      .set(asUpdate(projects, { sourceMeta: currentMeta, updatedAt: new Date() }))
+      .where(and(eq(projects.workspaceId, auth.workspaceId), eq(projects.id, project.id)));
+  }
+
+  private async resolveFirstTurnCoreMemory(
+    auth: AuthContext,
+    projectId: string,
+    provider: LocalAgentProviderId,
+    runId: string,
+    useMemory: boolean | undefined,
+  ): Promise<{ promptBlock?: string; recalled: readonly RecalledMemorySummary[] }> {
+    if (useMemory === false || !this.deps.memory) {
+      return { recalled: [] };
+    }
+    try {
+      const core = await this.deps.memory.buildCoreMemoryContext(auth, { projectId });
+      if (!core.promptBlock || core.memoryIds.length === 0) {
+        return { recalled: [] };
+      }
+      await Promise.all([
+        this.persistInjectedMemoryIds(auth, projectId, provider, core.memoryIds),
+        this.deps.memory.recordRecalledMemories(auth, {
+          recalled: core.recalled,
+          projectId,
+          runId,
+        }),
+      ]);
+      return { promptBlock: core.promptBlock, recalled: core.recalled };
+    } catch (err) {
+      this.deps.logger?.warn('Failed to load or record core agent memories for first turn', {
+        projectId,
+        provider,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return { recalled: [] };
+    }
+  }
+
   private async resetProjectThreadInternal(
     auth: AuthContext,
     projectId: string,
@@ -313,12 +392,18 @@ export class LocalAgentRunnerService {
     const currentMeta =
       project.sourceMeta && typeof project.sourceMeta === 'object' ? { ...project.sourceMeta } : {};
     const nextThreads = readThreadsFromSourceMeta(project.sourceMeta);
+    const nextInjectedMemoryIds = readInjectedMemoryIdsFromSourceMeta(project.sourceMeta);
     if (provider) {
       delete nextThreads[provider];
+      delete nextInjectedMemoryIds[provider];
     } else {
-      for (const id of LOCAL_AGENT_PROVIDERS) delete nextThreads[id];
+      for (const id of LOCAL_AGENT_PROVIDERS) {
+        delete nextThreads[id];
+        delete nextInjectedMemoryIds[id];
+      }
     }
     currentMeta.localAgentThreads = nextThreads;
+    currentMeta.localAgentInjectedMemoryIds = nextInjectedMemoryIds;
 
     await this.deps.db
       .update(projects)
@@ -446,8 +531,11 @@ export class LocalAgentRunnerService {
 
     const mcp = await this.resolveClientMcp(auth, project.id, options?.requestOrigin);
 
+    const runId = randomUUID();
+    const isFirstTurnInThread = !existingCliSessionId;
+
     let mediaCapabilities: EmbeddedMediaCapabilities | undefined;
-    if (!existingCliSessionId && this.deps.inspectMediaCapabilities) {
+    if (isFirstTurnInThread && this.deps.inspectMediaCapabilities) {
       try {
         mediaCapabilities = await this.deps.inspectMediaCapabilities(auth);
       } catch (err) {
@@ -458,18 +546,23 @@ export class LocalAgentRunnerService {
       }
     }
 
+    const coreMemory = isFirstTurnInThread
+      ? await this.resolveFirstTurnCoreMemory(auth, project.id, request.provider, runId, request.useMemory)
+      : { recalled: [] as readonly RecalledMemorySummary[] };
+
     const fullPrompt = buildEmbeddedAgentPrompt({
       projectId: project.id,
       projectTitle: project.title,
       mode,
-      isFirstTurnInThread: !existingCliSessionId,
+      isFirstTurnInThread,
       editorContext: request.editorContext,
       mediaCapabilities,
+      ...(coreMemory.promptBlock ? { memoryContext: coreMemory.promptBlock } : {}),
       userPrompt: cleanPrompt,
     });
 
     return {
-      runId: randomUUID(),
+      runId,
       projectId: project.id,
       sessionId: project.sessionId,
       provider: request.provider,
@@ -478,6 +571,7 @@ export class LocalAgentRunnerService {
       mcp,
       timeoutMs: this.deps.config.LOCAL_AGENT_TURN_TIMEOUT_MS,
       attachments,
+      ...(coreMemory.recalled.length > 0 ? { recalledMemories: coreMemory.recalled } : {}),
     };
   }
 
@@ -702,8 +796,10 @@ export class LocalAgentRunnerService {
       const cwd = path.join(os.tmpdir(), 'openmotion-local-agent-cwd', project.id);
       await mkdir(cwd, { recursive: true });
 
+      const isFirstTurnInThread = !existingCliSessionId;
+
       let mediaCapabilities: EmbeddedMediaCapabilities | undefined;
-      if (!existingCliSessionId && this.deps.inspectMediaCapabilities) {
+      if (isFirstTurnInThread && this.deps.inspectMediaCapabilities) {
         try {
           mediaCapabilities = await this.deps.inspectMediaCapabilities(auth);
         } catch (err) {
@@ -714,13 +810,18 @@ export class LocalAgentRunnerService {
         }
       }
 
+      const coreMemory = isFirstTurnInThread
+        ? await this.resolveFirstTurnCoreMemory(auth, project.id, adapter.id, runId, request.useMemory)
+        : { recalled: [] as readonly RecalledMemorySummary[] };
+
       const fullPrompt = buildEmbeddedAgentPrompt({
         projectId: project.id,
         projectTitle: project.title,
         mode,
-        isFirstTurnInThread: !existingCliSessionId,
+        isFirstTurnInThread,
         editorContext: request.editorContext,
         mediaCapabilities,
+        ...(coreMemory.promptBlock ? { memoryContext: coreMemory.promptBlock } : {}),
         userPrompt: cleanPrompt,
       });
 

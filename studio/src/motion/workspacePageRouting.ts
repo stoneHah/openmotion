@@ -24,7 +24,7 @@ export function isLegacyWorkspaceHref(search: string, page: WorkspacePage, pathn
 }
 
 /** Canonical application pages live in semantic pathnames; `#project/<id>` remains owned by the editor. */
-export const settingsSections = ['account', 'subscription', 'providers', 'models', 'local', 'general', 'appearance', 'privacy', 'about', 'help', 'mcp', 'brand-kit'] as const;
+export const settingsSections = ['account', 'subscription', 'providers', 'models', 'local', 'memory', 'general', 'appearance', 'privacy', 'about', 'help', 'mcp', 'brand-kit'] as const;
 export type SettingsSection = typeof settingsSections[number];
 export type ExploreFilters = { community: ExploreCommunity['id'] | null; medium: StudioScene['modality'] | null };
 export { findTemplateCollection, type TemplateCollection } from './templateCollections';

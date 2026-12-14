@@ -16,6 +16,16 @@ import { providerSetupEntries } from './workspace-url.ts';
 import { canvasPresets } from './composition-canvas.ts';
 import { CLOUD_RESUME_LIMITATION } from './gateway.ts';
 import { MAX_ASSET_BYTES } from './asset-limits.ts';
+import {
+  MAX_MEMORY_CONTENT_CHARS,
+  MAX_MEMORY_LINKED_ASSETS,
+  MAX_MEMORY_TAG_CHARS,
+  MAX_MEMORY_TAGS,
+  MAX_MEMORY_TITLE_CHARS,
+  MEMORY_CATEGORIES,
+  MEMORY_SCOPES,
+  MEMORY_STATUSES,
+} from './memory.ts';
 
 // ---------------------------------------------------------------------------
 // Cloud 3-Way `openmotion_import_assets` Contract Types
@@ -295,6 +305,25 @@ export const phase1Tools = [
     inputSchema: object({ projectId, requestId: id, versionId: id, expectedRevision: revision, expectedVersionId: id, presentation }, ['projectId', 'requestId', 'versionId', 'expectedRevision', 'expectedVersionId']), annotations: write },
   { name: 'openmotion_export_cancel', title: 'OpenMotion · Export Cancel', description: 'Cancel the specified export owned by this project. Distinguish cancellation accepted/cancelling from a confirmed cancelled terminal state. A completed task stays completed. Cancellation does not restore source, delete older results or promise a refund. Stopping a host conversation does not automatically call this tool.',
     inputSchema: object({ projectId, requestId: id, jobId: id }, ['projectId', 'requestId', 'jobId']), annotations: write },
+  { name: 'openmotion_memory', title: 'OpenMotion · Agent Memory',
+    description: 'Read and manage three-tier structured Agent memories across workspace (shared brand/product guidelines), user (private personal preferences isolated per user), and project (active project creative decisions). Call action=save when the user expresses lasting preferences, brand/product rules, pitfalls to avoid, or key project decisions. If the caller does not have workspace owner/admin permission when saving to scope="workspace", the server automatically submits it as a pending proposal awaiting team admin review (and reports that clearly). Use action=propose to explicitly submit a workspace proposal. Linked workspace asset IDs (linkedAssetIds) are returned with assetId/versionId/name/modality so you can reuse them directly with openmotion_assets_use(action="import_to_project").',
+    inputSchema: object({
+      action: { enum: ['list', 'search', 'save', 'update', 'delete', 'propose'], description: 'Operation to perform on Agent memory.' },
+      scope: { enum: [...MEMORY_SCOPES, 'all'], description: 'Target memory scope: workspace, user, project, or all (for list/search). Defaults to user (or project when category=project_decision and a project is bound).' },
+      projectId: uuid,
+      memoryId: uuid,
+      category: { enum: [...MEMORY_CATEGORIES], description: 'Memory category: brand, product, preference, pitfall, or project_decision.' },
+      status: { enum: [...MEMORY_STATUSES, 'all'], description: 'Optional status filter for list/search, or active/disabled when updating.' },
+      title: { type: 'string', minLength: 1, maxLength: MAX_MEMORY_TITLE_CHARS },
+      content: { type: 'string', minLength: 1, maxLength: MAX_MEMORY_CONTENT_CHARS },
+      tags: { type: 'array', maxItems: MAX_MEMORY_TAGS, items: { type: 'string', minLength: 1, maxLength: MAX_MEMORY_TAG_CHARS } },
+      linkedAssetIds: { type: 'array', maxItems: MAX_MEMORY_LINKED_ASSETS, items: uuid },
+      pinned: { type: 'boolean' },
+      importance: { type: 'integer', minimum: 1, maximum: 5 },
+      query: { type: 'string', maxLength: 200 },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+    }, ['action']),
+    annotations: write },
   opendesignCatalogTool,
   ...designTools,
 ];

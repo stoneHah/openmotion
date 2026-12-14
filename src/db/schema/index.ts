@@ -5,3 +5,4 @@ export * from './project-files.ts';
 export * from './blobs-assets.ts';
 export * from './jobs.ts';
 export * from './text-boundaries.ts';
+export * from './memories.ts';

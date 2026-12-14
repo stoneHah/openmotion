@@ -16,6 +16,8 @@ import { useProviderDirectory } from './useProviderDirectory';
 import { gatewayRequest } from './gatewayClient';
 import { SettingsError, SettingsLoading, Toggle } from './settingsPrimitives';
 import { AgentSettings } from './AgentSettings';
+import { MemorySettings } from './MemorySettings';
+import { fetchMemoryPendingCount, MEMORY_CHANGED_EVENT } from './memoryClient';
 import { LocalAgentDefaultsCard } from '../components/agent/LocalAgentDefaultsCard';
 import { DiagnosticExport, useDiagnosticExportAvailable } from './DiagnosticExport';
 import { brand } from '../../../packages/design-system/index.js';
@@ -75,7 +77,29 @@ export function SettingsCenter({
         ? (modelProvidersEnabled ? 'providers' : 'models')
         : section;
   const [search, setSearch] = useState('');
+  const [memoryPendingCount, setMemoryPendingCount] = useState(0);
   const filtered = sections.filter(item => t(item.label).toLowerCase().includes(search.toLowerCase()));
+  const isSignedIn = account?.state === 'signed-in';
+  useEffect(() => {
+    if (!isSignedIn) {
+      setMemoryPendingCount(0);
+      return;
+    }
+    let cancelled = false;
+    const refreshPending = () => {
+      void fetchMemoryPendingCount()
+        .then((count) => {
+          if (!cancelled) setMemoryPendingCount(count);
+        })
+        .catch(() => {});
+    };
+    refreshPending();
+    window.addEventListener(MEMORY_CHANGED_EVENT, refreshPending);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(MEMORY_CHANGED_EVENT, refreshPending);
+    };
+  }, [isSignedIn]);
   // One view per section shown; the section is remounted for each route.
   useEffect(() => { tracking.reportSettingsPageView(effectiveSection, hasProject); }, [effectiveSection]);
   const onSection = (next: SettingsSection) => {
@@ -126,6 +150,11 @@ export function SettingsCenter({
                   >
                     <RemixIcon name={item.icon} size={16} />
                     <span>{t(item.label)}</span>
+                    {item.id === 'memory' && memoryPendingCount > 0 && (
+                      <span className="om-badge" data-nav-badge="true">
+                        {memoryPendingCount}
+                      </span>
+                    )}
                   </Button>
                 </div>
               ))}
@@ -136,7 +165,7 @@ export function SettingsCenter({
       </div>
       <main key={effectiveSection} className="om-settings-main" aria-label={t(settingsSectionLabel(effectiveSection, localAgentsEnabled, modelProvidersEnabled))}>
         <SettingsSurfaceBoundary>
-          {effectiveSection === 'mcp' ? mcp : effectiveSection === 'local' ? <AgentSettings /> : effectiveSection === 'providers' ? (
+          {effectiveSection === 'mcp' ? mcp : effectiveSection === 'local' ? <AgentSettings /> : effectiveSection === 'memory' ? <MemorySettings /> : effectiveSection === 'providers' ? (
             <ModelSettings
               key={effectiveSection}
               openAccount={() => onSection('account')}

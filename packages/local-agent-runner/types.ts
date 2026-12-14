@@ -135,6 +135,8 @@ export interface EmbeddedPromptContext {
   readonly isFirstTurnInThread: boolean;
   readonly editorContext?: LocalAgentEditorContext;
   readonly mediaCapabilities?: EmbeddedMediaCapabilities;
+  readonly memoryContext?: string;
+  readonly relevantMemoriesContext?: string;
   readonly userPrompt: string;
 }
 
@@ -201,5 +203,25 @@ export function buildEmbeddedAgentPrompt(ctx: EmbeddedPromptContext): string {
 
   contextLines.push(`- ${MODE_INSTRUCTIONS[ctx.mode]}`);
 
-  return `${contextLines.join('\n')}\n\nUser request:\n${ctx.userPrompt.trim()}`;
+  const sections: string[] = [contextLines.join('\n')];
+
+  const coreMemory = ctx.memoryContext?.trim();
+  if (ctx.isFirstTurnInThread && coreMemory) {
+    sections.push(
+      [
+        '[Workspace, User & Project Memory]',
+        'Follow the brand rules, personal preferences, and project decisions below. Any listed linked asset (`assetId` / `versionId`) can be reused directly via `openmotion_assets_use(action="import_to_project")`. When the user shares new lasting preferences, brand standards, pitfalls, or project decisions, save them via `openmotion_memory`.',
+        '',
+        coreMemory,
+      ].join('\n'),
+    );
+  }
+
+  const relevantMemory = ctx.relevantMemoriesContext?.trim();
+  if (!ctx.isFirstTurnInThread && relevantMemory) {
+    sections.push(['[Relevant Memories for This Turn]', relevantMemory].join('\n'));
+  }
+
+  sections.push(`User request:\n${ctx.userPrompt.trim()}`);
+  return sections.join('\n\n');
 }
