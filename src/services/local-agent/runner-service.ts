@@ -17,11 +17,13 @@ import { LOCAL_AGENT_PROVIDERS } from '../../../shared/local-agent-chat.ts';
 import type { RecalledMemorySummary } from '../../../shared/memory.ts';
 import type { AuthContext } from '../../contracts/auth.ts';
 import { CloudError } from '../../contracts/errors.ts';
+import type { MemoryExtractPayloadMap } from '../../contracts/jobs.ts';
 import type { Database } from '../../db/client.ts';
 import { asUpdate } from '../../db/helpers.ts';
 import { projects } from '../../db/schema/projects.ts';
 import type { AppConfig } from '../../infra/config.ts';
 import type { Logger } from '../../infra/logger.ts';
+import type { MemorySearchService } from '../memory-search-service.ts';
 import type { MemoryService } from '../memory-service.ts';
 import { loadProjectOrThrow, type ProjectFilesService } from '../project-files-service.ts';
 import type { WorkspaceService } from '../workspace-service.ts';
@@ -70,6 +72,7 @@ export interface ClientCompleteTurnInput {
   readonly cliSessionId?: string;
   readonly mcpToken?: string;
   readonly timeoutMs?: number;
+  readonly useMemory?: boolean;
 }
 
 interface ActiveRun {
@@ -91,11 +94,21 @@ export interface LocalAgentRunnerDeps {
     | 'LOCAL_AGENT_OPERATOR_OIDC_SUB'
     | 'LOCAL_AGENT_DEFAULT_PROVIDER'
     | 'LOCAL_AGENT_TURN_TIMEOUT_MS'
-  > & { readonly APP_PUBLIC_ORIGIN?: string };
+  > & {
+    readonly APP_PUBLIC_ORIGIN?: string;
+    readonly MEMORY_ENABLED?: boolean;
+    readonly MEMORY_EXTRACTION_ENABLED?: boolean;
+    readonly MEMORY_RECALL_TIMEOUT_MS?: number;
+    readonly NEW_API_MEMORY_MODEL?: string;
+  };
   readonly db: Database;
   readonly workspace: Pick<WorkspaceService, 'listProjectConversation' | 'appendMessage'>;
   readonly files?: Pick<ProjectFilesService, 'readBinaryFile'>;
   readonly memory?: Pick<MemoryService, 'buildCoreMemoryContext' | 'recordRecalledMemories'>;
+  readonly memorySearch?: Pick<MemorySearchService, 'buildRelevantMemoriesContext'>;
+  readonly enqueueMemoryExtract?: (
+    payload: MemoryExtractPayloadMap['extract_turn_memories'],
+  ) => Promise<unknown>;
   readonly logger?: Logger;
   readonly adapters?: readonly LocalAgentAdapter[];
   readonly resolveMcpConnection?: (
@@ -151,11 +164,15 @@ function clampStoredMessage(text: string): string {
   return `${trimmed.slice(0, MAX_STORED_MESSAGE_CHARS - 16)}\n… (truncated)`;
 }
 
+const PREPARED_RUN_MEMORY_TTL_MS = 2 * 60 * 60_000;
+const MAX_PREPARED_RUN_MEMORY_ENTRIES = 1_000;
+
 export class LocalAgentRunnerService {
   private readonly deps: LocalAgentRunnerDeps;
   private readonly adapters: Map<LocalAgentProviderId, LocalAgentAdapter>;
   private readonly activeByProject = new Map<string, ActiveRun>();
   private readonly activeByRunId = new Map<string, ActiveRun>();
+  private readonly preparedRunUseMemory = new Map<string, { useMemory: boolean; expiresAt: number }>();
   private cachedProviders: { expiresAt: number; providers: LocalAgentProviderStatus[] } | null = null;
 
   constructor(deps: LocalAgentRunnerDeps) {
@@ -349,34 +366,119 @@ export class LocalAgentRunnerService {
       .where(and(eq(projects.workspaceId, auth.workspaceId), eq(projects.id, project.id)));
   }
 
-  private async resolveFirstTurnCoreMemory(
-    auth: AuthContext,
-    projectId: string,
-    provider: LocalAgentProviderId,
-    runId: string,
-    useMemory: boolean | undefined,
-  ): Promise<{ promptBlock?: string; recalled: readonly RecalledMemorySummary[] }> {
-    if (useMemory === false || !this.deps.memory) {
-      return { recalled: [] };
-    }
+  private async withRecallTimeout<T>(timeoutMs: number, task: () => Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const core = await this.deps.memory.buildCoreMemoryContext(auth, { projectId });
-      if (!core.promptBlock || core.memoryIds.length === 0) {
-        return { recalled: [] };
-      }
-      await Promise.all([
-        this.persistInjectedMemoryIds(auth, projectId, provider, core.memoryIds),
-        this.deps.memory.recordRecalledMemories(auth, {
-          recalled: core.recalled,
-          projectId,
-          runId,
+      return await Promise.race([
+        task(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Memory recall timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
         }),
       ]);
-      return { promptBlock: core.promptBlock, recalled: core.recalled };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private async resolveTurnMemories(input: {
+    readonly auth: AuthContext;
+    readonly projectId: string;
+    readonly projectSourceMeta: Record<string, unknown> | null | undefined;
+    readonly provider: LocalAgentProviderId;
+    readonly runId: string;
+    readonly isFirstTurnInThread: boolean;
+    readonly cleanPrompt: string;
+    readonly useMemory: boolean | undefined;
+  }): Promise<{
+    readonly memoryContext?: string;
+    readonly relevantMemoriesContext?: string;
+    readonly recalled: readonly RecalledMemorySummary[];
+  }> {
+    if (input.useMemory === false) {
+      return { recalled: [] };
+    }
+
+    const timeoutMs = Math.max(50, Math.floor(this.deps.config.MEMORY_RECALL_TIMEOUT_MS ?? 1500));
+
+    if (input.isFirstTurnInThread) {
+      if (!this.deps.memory) return { recalled: [] };
+      try {
+        const core = await this.withRecallTimeout(timeoutMs, () =>
+          this.deps.memory!.buildCoreMemoryContext(input.auth, { projectId: input.projectId }),
+        );
+        if (!core.promptBlock || core.memoryIds.length === 0) {
+          return { recalled: [] };
+        }
+        await Promise.all([
+          this.persistInjectedMemoryIds(input.auth, input.projectId, input.provider, core.memoryIds),
+          this.deps.memory.recordRecalledMemories(input.auth, {
+            recalled: core.recalled,
+            projectId: input.projectId,
+            runId: input.runId,
+          }),
+        ]);
+        return { memoryContext: core.promptBlock, recalled: core.recalled };
+      } catch (err) {
+        this.deps.logger?.warn('Failed to load or record core agent memories for first turn', {
+          projectId: input.projectId,
+          provider: input.provider,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return { recalled: [] };
+      }
+    }
+
+    if (!this.deps.memorySearch) {
+      return { recalled: [] };
+    }
+
+    try {
+      const injectedByProvider = readInjectedMemoryIdsFromSourceMeta(input.projectSourceMeta);
+      const alreadyInjectedIds = injectedByProvider[input.provider] ?? [];
+      const incremental = await this.withRecallTimeout(timeoutMs, () =>
+        this.deps.memorySearch!.buildRelevantMemoriesContext(input.auth, {
+          query: input.cleanPrompt,
+          projectId: input.projectId,
+          excludeIds: alreadyInjectedIds,
+          limit: 5,
+          maxChars: 1800,
+          timeoutMs,
+        }),
+      );
+      if (!incremental.promptBlock || incremental.memoryIds.length === 0) {
+        return { recalled: [] };
+      }
+      const alreadySet = new Set(alreadyInjectedIds);
+      const freshIds = incremental.memoryIds.filter((id) => !alreadySet.has(id));
+      const freshRecalled = incremental.recalled.filter((item) => !alreadySet.has(item.id));
+      if (freshIds.length === 0 || freshRecalled.length === 0) {
+        return { recalled: [] };
+      }
+
+      const sideEffects: Array<Promise<unknown>> = [
+        this.persistInjectedMemoryIds(input.auth, input.projectId, input.provider, freshIds),
+      ];
+      if (this.deps.memory) {
+        sideEffects.push(
+          this.deps.memory.recordRecalledMemories(input.auth, {
+            recalled: freshRecalled,
+            projectId: input.projectId,
+            runId: input.runId,
+          }),
+        );
+      }
+      await Promise.all(sideEffects);
+      return {
+        relevantMemoriesContext: incremental.promptBlock,
+        recalled: freshRecalled,
+      };
     } catch (err) {
-      this.deps.logger?.warn('Failed to load or record core agent memories for first turn', {
-        projectId,
-        provider,
+      this.deps.logger?.warn('Incremental memory recall skipped due to timeout or error', {
+        projectId: input.projectId,
+        provider: input.provider,
+        timeoutMs,
         error: err instanceof Error ? err.message : String(err),
       });
       return { recalled: [] };
@@ -533,6 +635,7 @@ export class LocalAgentRunnerService {
 
     const runId = randomUUID();
     const isFirstTurnInThread = !existingCliSessionId;
+    this.recordPreparedRunMemoryPreference(runId, request.useMemory !== false);
 
     let mediaCapabilities: EmbeddedMediaCapabilities | undefined;
     if (isFirstTurnInThread && this.deps.inspectMediaCapabilities) {
@@ -546,9 +649,16 @@ export class LocalAgentRunnerService {
       }
     }
 
-    const coreMemory = isFirstTurnInThread
-      ? await this.resolveFirstTurnCoreMemory(auth, project.id, request.provider, runId, request.useMemory)
-      : { recalled: [] as readonly RecalledMemorySummary[] };
+    const turnMemories = await this.resolveTurnMemories({
+      auth,
+      projectId: project.id,
+      projectSourceMeta: project.sourceMeta,
+      provider: request.provider,
+      runId,
+      isFirstTurnInThread,
+      cleanPrompt,
+      useMemory: request.useMemory,
+    });
 
     const fullPrompt = buildEmbeddedAgentPrompt({
       projectId: project.id,
@@ -557,7 +667,10 @@ export class LocalAgentRunnerService {
       isFirstTurnInThread,
       editorContext: request.editorContext,
       mediaCapabilities,
-      ...(coreMemory.promptBlock ? { memoryContext: coreMemory.promptBlock } : {}),
+      ...(turnMemories.memoryContext ? { memoryContext: turnMemories.memoryContext } : {}),
+      ...(turnMemories.relevantMemoriesContext
+        ? { relevantMemoriesContext: turnMemories.relevantMemoriesContext }
+        : {}),
       userPrompt: cleanPrompt,
     });
 
@@ -571,7 +684,7 @@ export class LocalAgentRunnerService {
       mcp,
       timeoutMs: this.deps.config.LOCAL_AGENT_TURN_TIMEOUT_MS,
       attachments,
-      ...(coreMemory.recalled.length > 0 ? { recalledMemories: coreMemory.recalled } : {}),
+      ...(turnMemories.recalled.length > 0 ? { recalledMemories: turnMemories.recalled } : {}),
     };
   }
 
@@ -605,6 +718,7 @@ export class LocalAgentRunnerService {
       let messageId: string | undefined;
 
       if (input.status === 'timed_out') {
+        this.preparedRunUseMemory.delete(input.runId);
         const timeoutMs =
           typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
             ? input.timeoutMs
@@ -618,6 +732,7 @@ export class LocalAgentRunnerService {
           messageId = saved.message.id;
         }
       } else if (input.status === 'aborted') {
+        this.preparedRunUseMemory.delete(input.runId);
         if (rawText.trim()) {
           const saved = await this.deps.workspace.appendMessage(auth, project.sessionId, {
             role: 'assistant',
@@ -631,6 +746,16 @@ export class LocalAgentRunnerService {
           content: clampStoredMessage(rawText),
         });
         messageId = saved.message.id;
+
+        const effectiveUseMemory = this.consumePreparedRunMemoryPreference(input.runId, input.useMemory);
+        this.maybeEnqueueMemoryExtract(auth, {
+          projectId: project.id,
+          sessionId: project.sessionId,
+          runId: input.runId,
+          useMemory: effectiveUseMemory,
+        });
+      } else {
+        this.preparedRunUseMemory.delete(input.runId);
       }
 
       return {
@@ -663,6 +788,62 @@ export class LocalAgentRunnerService {
     for (const active of this.activeByRunId.values()) {
       active.controller.abort();
     }
+  }
+
+  private recordPreparedRunMemoryPreference(runId: string, useMemory: boolean): void {
+    const now = Date.now();
+    if (this.preparedRunUseMemory.size >= MAX_PREPARED_RUN_MEMORY_ENTRIES) {
+      for (const [key, entry] of this.preparedRunUseMemory) {
+        if (entry.expiresAt <= now || this.preparedRunUseMemory.size >= MAX_PREPARED_RUN_MEMORY_ENTRIES) {
+          this.preparedRunUseMemory.delete(key);
+        }
+      }
+    }
+    this.preparedRunUseMemory.set(runId, {
+      useMemory,
+      expiresAt: now + PREPARED_RUN_MEMORY_TTL_MS,
+    });
+  }
+
+  private consumePreparedRunMemoryPreference(runId: string, explicitOverride?: boolean): boolean {
+    const entry = this.preparedRunUseMemory.get(runId);
+    this.preparedRunUseMemory.delete(runId);
+    if (explicitOverride !== undefined) return explicitOverride;
+    if (entry && entry.expiresAt > Date.now()) return entry.useMemory;
+    return true;
+  }
+
+  private maybeEnqueueMemoryExtract(
+    auth: AuthContext,
+    input: {
+      readonly projectId: string;
+      readonly sessionId: string;
+      readonly runId: string;
+      readonly useMemory: boolean;
+    },
+  ): void {
+    if (!input.useMemory) return;
+    if (!this.deps.enqueueMemoryExtract) return;
+    if (this.deps.config.MEMORY_ENABLED === false) return;
+    if (this.deps.config.MEMORY_EXTRACTION_ENABLED === false) return;
+    if (!this.deps.config.NEW_API_MEMORY_MODEL?.trim()) return;
+
+    void this.deps
+      .enqueueMemoryExtract({
+        workspaceId: auth.workspaceId,
+        userId: auth.userId,
+        userRole: auth.role,
+        projectId: input.projectId,
+        sessionId: input.sessionId,
+        runId: input.runId,
+      })
+      .catch((err) => {
+        this.deps.logger?.warn('Non-blocking memory extraction enqueue failed', {
+          projectId: input.projectId,
+          runId: input.runId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
   }
 
   private async resolveMcp(auth: AuthContext, projectId: string): Promise<{
@@ -810,9 +991,16 @@ export class LocalAgentRunnerService {
         }
       }
 
-      const coreMemory = isFirstTurnInThread
-        ? await this.resolveFirstTurnCoreMemory(auth, project.id, adapter.id, runId, request.useMemory)
-        : { recalled: [] as readonly RecalledMemorySummary[] };
+      const turnMemories = await this.resolveTurnMemories({
+        auth,
+        projectId: project.id,
+        projectSourceMeta: project.sourceMeta,
+        provider: adapter.id,
+        runId,
+        isFirstTurnInThread,
+        cleanPrompt,
+        useMemory: request.useMemory,
+      });
 
       const fullPrompt = buildEmbeddedAgentPrompt({
         projectId: project.id,
@@ -821,7 +1009,10 @@ export class LocalAgentRunnerService {
         isFirstTurnInThread,
         editorContext: request.editorContext,
         mediaCapabilities,
-        ...(coreMemory.promptBlock ? { memoryContext: coreMemory.promptBlock } : {}),
+        ...(turnMemories.memoryContext ? { memoryContext: turnMemories.memoryContext } : {}),
+        ...(turnMemories.relevantMemoriesContext
+          ? { relevantMemoriesContext: turnMemories.relevantMemoriesContext }
+          : {}),
         userPrompt: cleanPrompt,
       });
 
@@ -831,7 +1022,16 @@ export class LocalAgentRunnerService {
         sessionId: project.sessionId,
         provider: adapter.id,
         cliSessionId: existingCliSessionId,
+        ...(turnMemories.recalled.length > 0 ? { recalledMemories: turnMemories.recalled } : {}),
       });
+
+      if (turnMemories.recalled.length > 0) {
+        onEvent({
+          type: 'memory_recalled',
+          runId,
+          memories: turnMemories.recalled,
+        });
+      }
 
       const outcome = await adapter.runTurn({
         runId,
@@ -901,6 +1101,13 @@ export class LocalAgentRunnerService {
         cliSessionId: outcome.cliSessionId ?? existingCliSessionId,
         messageId: savedAssistant.message.id,
         text: outcome.text,
+      });
+
+      this.maybeEnqueueMemoryExtract(auth, {
+        projectId: project.id,
+        sessionId: project.sessionId,
+        runId,
+        useMemory: request.useMemory !== false,
       });
     } catch (error) {
       const code = error instanceof CloudError ? error.code : 'LOCAL_AGENT_ERROR';

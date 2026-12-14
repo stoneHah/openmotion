@@ -128,6 +128,18 @@ export async function reviewMemory(id: string, payload: ReviewMemoryPayload): Pr
   return result.memory;
 }
 
+export async function restoreSupersededMemory(id: string): Promise<{
+  readonly memory: MemoryRecord;
+  readonly supersededReplacementId?: string;
+}> {
+  const result = await gatewayRequest<{
+    readonly memory: MemoryRecord;
+    readonly supersededReplacementId?: string;
+  }>(`memories/${encodeURIComponent(id)}/restore`, 'POST');
+  notifyMemoriesChanged();
+  return result;
+}
+
 export async function listMemoryEvents(params: {
   projectId?: string;
   runId?: string;
@@ -138,10 +150,10 @@ export async function listMemoryEvents(params: {
   if (params.runId) search.set('runId', params.runId);
   if (params.limit !== undefined) search.set('limit', String(params.limit));
   const qs = search.toString();
-  const result = await gatewayRequest<{ events: readonly MemoryEventRecord[] }>(
+  const result = await gatewayRequest<{ events?: readonly MemoryEventRecord[] }>(
     qs ? `memories/events?${qs}` : 'memories/events',
   );
-  return result.events;
+  return Array.isArray(result?.events) ? result.events : [];
 }
 
 export async function undoMemoryEvent(eventId: string): Promise<Record<string, unknown>> {

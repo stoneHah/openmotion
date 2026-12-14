@@ -5,6 +5,7 @@ export const QUEUE_NAMES = {
   mediaGenerate: 'media-generate',
   renderExport: 'render-export',
   blobGc: 'blob-gc',
+  memoryExtract: 'memory-extract',
 } as const;
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
 
@@ -302,4 +303,26 @@ export const blobGcJobSchemas = {
 export type BlobGcJobName = keyof typeof blobGcJobSchemas;
 export type BlobGcPayloadMap = {
   [K in BlobGcJobName]: z.infer<(typeof blobGcJobSchemas)[K]>;
+};
+
+// ---------------------------------------------------------------------------
+// Queue 5: memory-extract (worker-media background conversation distillation)
+// ---------------------------------------------------------------------------
+
+export const memoryExtractPayloadSchema = z.object({
+  workspaceId: uuidSchema,
+  userId: uuidSchema,
+  userRole: z.enum(['owner', 'admin', 'editor', 'viewer']),
+  projectId: uuidSchema,
+  sessionId: uuidSchema,
+  runId: uuidSchema,
+});
+
+export const memoryExtractJobSchemas = {
+  extract_turn_memories: memoryExtractPayloadSchema,
+} as const;
+
+export type MemoryExtractJobName = keyof typeof memoryExtractJobSchemas;
+export type MemoryExtractPayloadMap = {
+  [K in MemoryExtractJobName]: z.infer<(typeof memoryExtractJobSchemas)[K]>;
 };

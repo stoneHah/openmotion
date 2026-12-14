@@ -9,11 +9,15 @@ import {
   McpToolDispatcher,
   MEMORY_CONTEXT_RESOURCE_URI,
 } from '../src/mcp/index.ts';
+import { createAgentBridgeRoutes, createLocalAgentRoutes } from '../src/routes/local-agent.ts';
+import type { MemorySearchService } from '../src/services/memory-search-service.ts';
 import type { MemoryService } from '../src/services/memory-service.ts';
 import {
   LocalAgentRunnerService,
   buildEmbeddedAgentPrompt,
+  type LocalAgentAdapter,
 } from '../src/services/local-agent/index.ts';
+import type { AgentStreamEvent } from '../shared/local-agent-chat.ts';
 import type { MemoryRecord, RecalledMemorySummary } from '../shared/memory.ts';
 
 const WID = '11111111-1111-4111-8111-111111111111';
@@ -410,5 +414,226 @@ describe('First-turn core memory injection and thread reset cleanup', () => {
     assert.doesNotMatch(preparedNoMem.prompt, /\[Workspace, User & Project Memory\]/);
     assert.equal(preparedNoMem.recalledMemories, undefined);
     assert.equal(recordedRecalls.length, 1);
+  });
+
+  it('performs subsequent-turn incremental recall with dedup, timeout protection, and useMemory=false skip', async () => {
+    const config = parseConfig({
+      NODE_ENV: 'development',
+      AUTH_MODE: 'dev',
+      MODEL_GATEWAY_MODE: 'mock',
+      DATABASE_URL: 'postgres://openmotion:test@127.0.0.1:5432/openmotion',
+      REDIS_URL: 'redis://127.0.0.1:6379',
+      LOCAL_AGENT_BRIDGE_ENABLED: 'true',
+      MEMORY_RECALL_TIMEOUT_MS: '250',
+    });
+    const { service, recordedRecalls } = makeFakeMemoryService();
+    const auth = makeAuth();
+
+    // Thread already exists (cliSessionId present) and MID_1 was injected on turn 1.
+    const { db, projectState } = makeFakeProjectDb({
+      localAgentThreads: { claude: 'cli-thread-1' },
+      localAgentInjectedMemoryIds: { claude: [MID_1] },
+    });
+
+    const searchCalls: Array<{ query: string; excludeIds?: readonly string[] }> = [];
+    const fakeSearch = {
+      async buildRelevantMemoriesContext(
+        _auth: AuthContext,
+        input: { query: string; excludeIds?: readonly string[] },
+      ) {
+        searchCalls.push({ query: input.query, excludeIds: input.excludeIds });
+        const excluded = new Set(input.excludeIds ?? []);
+        if (excluded.has(MID_2)) {
+          return { promptBlock: '', recalled: [], memoryIds: [], mode: 'hybrid' as const };
+        }
+        return {
+          promptBlock: '- [personal] **Audio Ducking** (preference): Duck BGM to 0.22 under voiceover.',
+          recalled: [
+            {
+              id: MID_2,
+              scope: 'user' as const,
+              category: 'preference' as const,
+              title: 'Audio Ducking',
+              pinned: false,
+              reason: 'semantic_match' as const,
+            },
+          ],
+          memoryIds: [MID_2],
+          mode: 'hybrid' as const,
+        };
+      },
+    } as unknown as MemorySearchService;
+
+    const runner = new LocalAgentRunnerService({
+      config,
+      db,
+      memory: service,
+      memorySearch: fakeSearch,
+      workspace: {
+        async listProjectConversation(_a, projectId) {
+          return { projectId, messages: [] } as any;
+        },
+        async appendMessage(_a, _sid, input) {
+          return {
+            message: { id: 'msg-2', role: input.role ?? 'user', content: input.content, createdAt: Date.now() },
+            messages: [],
+            replayed: false,
+          } as any;
+        },
+      },
+    });
+
+    // Turn 2: incremental recall runs, excludes MID_1, injects MID_2, appends MID_2 to injected IDs.
+    const prepared2 = await runner.prepareClientTurn(auth, PID, {
+      provider: 'claude',
+      prompt: 'Lower the music volume under voiceover.',
+    });
+    assert.equal(searchCalls.length, 1);
+    assert.deepEqual(searchCalls[0].excludeIds, [MID_1]);
+    assert.doesNotMatch(prepared2.prompt, /\[Workspace, User & Project Memory\]/);
+    assert.match(prepared2.prompt, /\[Relevant Memories for This Turn\]/);
+    assert.match(prepared2.prompt, /Audio Ducking/);
+    assert.equal(prepared2.recalledMemories?.length, 1);
+    assert.equal(prepared2.recalledMemories?.[0].id, MID_2);
+    assert.equal(recordedRecalls.length, 1);
+    assert.deepEqual(
+      (projectState.sourceMeta?.localAgentInjectedMemoryIds as Record<string, string[]>)?.claude,
+      [MID_1, MID_2],
+    );
+
+    // Turn 3: MID_1 and MID_2 are both excluded -> no duplicate re-injection.
+    const prepared3 = await runner.prepareClientTurn(auth, PID, {
+      provider: 'claude',
+      prompt: 'Adjust the music volume again.',
+    });
+    assert.equal(searchCalls.length, 2);
+    assert.deepEqual(searchCalls[1].excludeIds, [MID_1, MID_2]);
+    assert.doesNotMatch(prepared3.prompt, /\[Relevant Memories for This Turn\]/);
+    assert.equal(prepared3.recalledMemories, undefined);
+    assert.equal(recordedRecalls.length, 1);
+
+    // Subsequent turn with useMemory=false skips search and event recording completely.
+    const preparedIncognito = await runner.prepareClientTurn(auth, PID, {
+      provider: 'claude',
+      prompt: 'Do not use memory on this turn.',
+      useMemory: false,
+    });
+    assert.equal(searchCalls.length, 2);
+    assert.doesNotMatch(preparedIncognito.prompt, /\[Relevant Memories for This Turn\]/);
+    assert.equal(preparedIncognito.recalledMemories, undefined);
+    assert.equal(recordedRecalls.length, 1);
+  });
+
+  it('emits recalledMemories on SSE run_started + memory_recalled and validates useMemory in routes', async () => {
+    const config = parseConfig({
+      NODE_ENV: 'development',
+      AUTH_MODE: 'dev',
+      MODEL_GATEWAY_MODE: 'mock',
+      DATABASE_URL: 'postgres://openmotion:test@127.0.0.1:5432/openmotion',
+      REDIS_URL: 'redis://127.0.0.1:6379',
+      LOCAL_AGENT_BRIDGE_ENABLED: 'true',
+      MEMORY_RECALL_TIMEOUT_MS: '200',
+    });
+    const { service } = makeFakeMemoryService();
+    const auth = makeAuth();
+    const { db } = makeFakeProjectDb({
+      localAgentThreads: { claude: 'cli-thread-sse' },
+      localAgentInjectedMemoryIds: { claude: [MID_1] },
+    });
+
+    const fakeSearch = {
+      async buildRelevantMemoriesContext() {
+        return {
+          promptBlock: '- [project] **Hook Timing** (project_decision): First cut at 1.2s.',
+          recalled: [
+            {
+              id: MID_2,
+              scope: 'project' as const,
+              category: 'project_decision' as const,
+              title: 'Hook Timing',
+              pinned: false,
+              reason: 'semantic_match' as const,
+            },
+          ],
+          memoryIds: [MID_2],
+          mode: 'hybrid' as const,
+        };
+      },
+    } as unknown as MemorySearchService;
+
+    const fakeAdapter: LocalAgentAdapter = {
+      id: 'claude',
+      label: 'Claude Code',
+      bin: 'claude',
+      async detect() {
+        return { id: 'claude', label: 'Claude Code', bin: 'claude', installed: true, models: [] };
+      },
+      async runTurn() {
+        return { text: 'Updated hook timing.', thinking: '', cliSessionId: 'cli-thread-sse', aborted: false };
+      },
+    };
+
+    const runner = new LocalAgentRunnerService({
+      config,
+      db,
+      memory: service,
+      memorySearch: fakeSearch,
+      adapters: [fakeAdapter],
+      workspace: {
+        async listProjectConversation(_a, projectId) {
+          return { projectId, messages: [] } as any;
+        },
+        async appendMessage(_a, _sid, input) {
+          return {
+            message: { id: 'msg-sse', role: input.role ?? 'assistant', content: input.content, createdAt: Date.now() },
+            messages: [],
+            replayed: false,
+          } as any;
+        },
+      },
+    });
+
+    const events: AgentStreamEvent[] = [];
+    await runner.runTurn(
+      auth,
+      PID,
+      { provider: 'claude', prompt: 'Tighten the opening hook.' },
+      (ev) => events.push(ev),
+    );
+
+    const started = events.find((e) => e.type === 'run_started');
+    const recalledEv = events.find((e) => e.type === 'memory_recalled');
+    assert.ok(started && started.type === 'run_started');
+    assert.equal(started.recalledMemories?.length, 1);
+    assert.equal(started.recalledMemories?.[0].id, MID_2);
+    assert.ok(recalledEv && recalledEv.type === 'memory_recalled');
+    assert.equal(recalledEv.memories.length, 1);
+
+    // Bridge route forwards useMemory=false and rejects non-boolean useMemory with 400.
+    const bridgeApp = createAgentBridgeRoutes({ runner, resolveAuth: () => auth });
+    const badRes = await bridgeApp.request(`/projects/${PID}/turns/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'claude', prompt: 'hi', useMemory: 'no' }),
+    });
+    assert.equal(badRes.status, 400);
+
+    const okNoMemRes = await bridgeApp.request(`/projects/${PID}/turns/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'claude', prompt: 'hi', useMemory: false }),
+    });
+    assert.equal(okNoMemRes.status, 200);
+    const preparedBody = (await okNoMemRes.json()) as { recalledMemories?: unknown };
+    assert.equal(preparedBody.recalledMemories, undefined);
+
+    // Legacy SSE route also validates useMemory type.
+    const legacyApp = createLocalAgentRoutes({ runner, resolveAuth: () => auth });
+    const legacyBadRes = await legacyApp.request(`/projects/${PID}/turns`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'claude', prompt: 'hi', useMemory: 123 }),
+    });
+    assert.equal(legacyBadRes.status, 400);
   });
 });

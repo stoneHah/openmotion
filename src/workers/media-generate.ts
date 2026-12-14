@@ -100,6 +100,16 @@ export interface PlatformModelGateway {
     ctx: GatewayCallContext,
     output: GatewayTaskOutput,
   ): Promise<ReadableStream<Uint8Array>>;
+  completeJson?<T = Record<string, unknown>>(
+    ctx: GatewayCallContext,
+    input: {
+      readonly systemPrompt: string;
+      readonly userPrompt: string;
+      readonly modelId?: string;
+      readonly temperature?: number;
+      readonly maxTokens?: number;
+    },
+  ): Promise<{ readonly data: T; readonly model: string }>;
 }
 
 export interface MediaGenerateRateLimitState {

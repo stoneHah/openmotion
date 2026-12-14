@@ -41,6 +41,7 @@ import {
   type MemoryScope,
   type MemoryStatus,
 } from '../../shared/memory.ts';
+import type { MemorySearchService } from '../services/memory-search-service.ts';
 import type { MemoryService } from '../services/memory-service.ts';
 import type { CloudImportAssetsService } from './import-assets.ts';
 import {
@@ -97,6 +98,7 @@ export interface McpDomainPorts {
   importAssets?: CloudImportAssetsService;
   gateway?: PlatformModelGateway;
   memory?: MemoryService;
+  memorySearch?: MemorySearchService;
   getWorkspaceDefaultModels?: (workspaceId: string) => Promise<Record<string, string | undefined>>;
 }
 
@@ -1070,13 +1072,31 @@ export class McpToolDispatcher {
       const projectIdForQuery =
         scope === 'project' || !scope || scope === 'all' ? effectiveProjectId : undefined;
 
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      if (action === 'search' && query && (!status || status === 'active') && this.ports.memorySearch) {
+        const searchResult = await this.ports.memorySearch.searchMemories(auth, {
+          query,
+          ...(scope ? { scope } : {}),
+          ...(projectIdForQuery ? { projectId: projectIdForQuery } : {}),
+          ...(category ? { category } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        });
+        return {
+          action,
+          items: searchResult.items.map((hit) => hit.memory),
+          total: searchResult.items.length,
+          mode: searchResult.mode,
+          ...(searchResult.degradedReason ? { degradedReason: searchResult.degradedReason } : {}),
+        };
+      }
+
       const result = await this.ports.memory.listMemories(auth, {
         ...(scope ? { scope } : {}),
         ...(projectIdForQuery ? { projectId: projectIdForQuery } : {}),
         ...(category ? { category } : {}),
         ...(status ? { status } : {}),
         ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
-        ...(typeof args.query === 'string' ? { query: args.query } : {}),
+        ...(query ? { query } : {}),
         ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
       });
       return {

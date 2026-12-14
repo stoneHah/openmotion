@@ -17,6 +17,8 @@ import {
   parseRetryAfterMs,
   type GatewayBillingSummary,
   type GatewayCallContext,
+  type GatewayCompleteJsonInput,
+  type GatewayCompleteJsonResult,
   type GatewaySubmitInput,
   type GatewayTaskOutput,
   type GatewayTaskPollResult,
@@ -67,6 +69,8 @@ export interface NewApiGatewayOptions {
   catalogOverridesJson?: string;
   /** Default ASR model for `/v1/audio/transcriptions` (defaults to `whisper-1`). */
   defaultAsrModel?: string;
+  /** Default lightweight chat model for `completeJson` (e.g. `NEW_API_MEMORY_MODEL`). */
+  defaultMemoryModel?: string;
   /** Maximum reference image byte size accepted by `uploadReference`. */
   maxRefImageBytes?: number;
   /**
@@ -552,6 +556,117 @@ function mimeForAudioUrl(url: string): string | undefined {
   return undefined;
 }
 
+function isUnsupportedResponseFormatError(error: unknown): boolean {
+  if (!(error instanceof GatewayError)) return false;
+  if (error.status !== 400 && error.status !== 422) return false;
+  const msg = error.message.toLowerCase();
+  return (
+    msg.includes('response_format') ||
+    msg.includes('json_object') ||
+    msg.includes('structured') ||
+    msg.includes('not supported') ||
+    msg.includes('unsupported') ||
+    msg.includes('invalid parameter') ||
+    msg.includes('unknown field')
+  );
+}
+
+function extractChatMessageText(body: Record<string, unknown>): string {
+  const choices = Array.isArray(body.choices) ? body.choices : [];
+  const first = asRecord(choices[0]);
+  const message = asRecord(first?.message);
+  const content = message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      if (typeof part === 'string') {
+        parts.push(part);
+      } else {
+        const rec = asRecord(part);
+        if (typeof rec?.text === 'string') parts.push(rec.text);
+      }
+    }
+    return parts.join('\n');
+  }
+  return '';
+}
+
+/**
+ * Robustly extracts a top-level JSON object from an LLM text response,
+ * tolerating `<think>` blocks, Markdown code fences, and surrounding prose.
+ */
+export function extractJsonObjectFromText(raw: string): Record<string, unknown> {
+  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!cleaned) {
+    throw new GatewayError('provider_error', 'New API completeJson returned empty content.');
+  }
+
+  const tryParseObject = (candidate: string): Record<string, unknown> | null => {
+    const trimmed = candidate.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // fall through to other extraction strategies
+    }
+    return null;
+  };
+
+  // 1. Direct JSON object
+  const direct = tryParseObject(cleaned);
+  if (direct) return direct;
+
+  // 2. Markdown code fences (```json ... ``` or ``` ... ```)
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(cleaned)) !== null) {
+    const fenced = tryParseObject(match[1] ?? '');
+    if (fenced) return fenced;
+  }
+
+  // 3. Balanced top-level brace scan respecting JSON string literals and escapes
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start >= 0) {
+          const candidate = tryParseObject(cleaned.slice(start, i + 1));
+          if (candidate) return candidate;
+          start = -1;
+        }
+      }
+    }
+  }
+
+  throw new GatewayError('provider_error', 'New API completeJson returned non-JSON content.');
+}
+
 /**
  * Self-hosted New API `PlatformModelGateway` adapter (`MODEL_GATEWAY_MODE=newapi`).
  *
@@ -570,6 +685,7 @@ export class NewApiModelGateway implements PlatformModelGateway {
   private readonly apiKey?: string;
   private readonly resolveApiKey?: (ctx: GatewayCallContext) => Promise<string>;
   private readonly defaultAsrModel: string;
+  private readonly defaultMemoryModel?: string;
   private readonly maxRefImageBytes: number;
   private readonly overrideMap: Map<string, NewApiModelOverride>;
   private readonly resolveReferenceUrl?: NewApiGatewayOptions['resolveReferenceUrl'];
@@ -592,6 +708,7 @@ export class NewApiModelGateway implements PlatformModelGateway {
       );
     }
     this.defaultAsrModel = options.defaultAsrModel?.trim() || 'whisper-1';
+    this.defaultMemoryModel = options.defaultMemoryModel?.trim() || undefined;
     this.maxRefImageBytes = options.maxRefImageBytes ?? DEFAULT_MAX_REF_IMAGE_BYTES;
     this.resolveReferenceUrl = options.resolveReferenceUrl;
     this.fetcher = options.fetcher ?? fetch;
@@ -1618,5 +1735,75 @@ export class NewApiModelGateway implements PlatformModelGateway {
         }));
     }
     return json.text ? [{ start: 0, end: 0, text: json.text.trim() }] : [];
+  }
+
+  async completeJson<T = Record<string, unknown>>(
+    ctx: GatewayCallContext,
+    input: GatewayCompleteJsonInput,
+  ): Promise<GatewayCompleteJsonResult<T>> {
+    const model = input.modelId?.trim() || this.defaultMemoryModel;
+    if (!model) {
+      throw new GatewayError(
+        'invalid_request',
+        'completeJson requires modelId or NEW_API_MEMORY_MODEL to be configured.',
+        { status: 400 },
+      );
+    }
+
+    const headers = await this.buildHeaders(ctx, { 'Content-Type': 'application/json' });
+    const maxTokens =
+      typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens) && input.maxTokens > 0
+        ? Math.floor(input.maxTokens)
+        : 1500;
+    const basePayload = {
+      model,
+      messages: [
+        { role: 'system', content: input.systemPrompt },
+        { role: 'user', content: input.userPrompt },
+      ],
+      temperature:
+        typeof input.temperature === 'number' && Number.isFinite(input.temperature)
+          ? input.temperature
+          : 0.1,
+      max_tokens: maxTokens,
+    };
+
+    const callCompletions = (withJsonFormat: boolean) =>
+      this.requestJson(
+        `${this.baseUrl}/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(
+            withJsonFormat
+              ? { ...basePayload, response_format: { type: 'json_object' } }
+              : basePayload,
+          ),
+          signal: ctx.signal,
+        },
+        45_000,
+      );
+
+    let responseBody: Record<string, unknown>;
+    try {
+      responseBody = await callCompletions(true);
+    } catch (error) {
+      if (!isUnsupportedResponseFormatError(error)) {
+        throw error;
+      }
+      responseBody = await callCompletions(false);
+    }
+
+    const rawText = extractChatMessageText(responseBody);
+    const parsed = extractJsonObjectFromText(rawText);
+    const responseModel =
+      typeof responseBody.model === 'string' && responseBody.model.trim()
+        ? responseBody.model.trim()
+        : model;
+
+    return {
+      data: parsed as T,
+      model: responseModel,
+    };
   }
 }

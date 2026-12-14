@@ -14,7 +14,9 @@ import {
   type MemoryEventRecord,
   type MemoryEventType,
   type MemoryLinkedAsset,
+  type MemoryProposalMeta,
   type MemoryRecord,
+  type MemoryReplacementPreview,
   type MemoryScope,
   type MemorySource,
   type MemoryStatus,
@@ -25,6 +27,7 @@ import { hasMinRole, hasScope, type AuthContext } from '../contracts/auth.ts';
 import { CloudError } from '../contracts/errors.ts';
 import type { Database, DbExecutor } from '../db/client.ts';
 import { asInsert, asUpdate } from '../db/helpers.ts';
+import { users } from '../db/schema/auth.ts';
 import { assets, assetVersions } from '../db/schema/blobs-assets.ts';
 import {
   agentMemories,
@@ -32,7 +35,10 @@ import {
   type AgentMemoryEventRow,
   type AgentMemoryRow,
 } from '../db/schema/memories.ts';
+import { projects } from '../db/schema/projects.ts';
 import type { AppConfig } from '../infra/config.ts';
+import type { Logger } from '../infra/logger.ts';
+import type { TextEmbeddingService } from './embedding-service.ts';
 import { loadProjectOrThrow } from './project-files-service.ts';
 
 const DEFAULT_CORE_MAX_CHARS = 4500;
@@ -40,10 +46,13 @@ const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 200;
 const DEFAULT_EVENTS_LIMIT = 50;
 const MAX_EVENTS_LIMIT = 100;
+const BACKGROUND_EMBED_TIMEOUT_MS = 5000;
 
 export interface MemoryServiceDeps {
   readonly db: Database;
   readonly config?: Pick<AppConfig, 'MEMORY_ENABLED' | 'MEMORY_CORE_MAX_CHARS'>;
+  readonly embedding?: TextEmbeddingService;
+  readonly logger?: Logger;
   readonly now?: () => Date;
 }
 
@@ -80,6 +89,12 @@ export interface CreateMemoryInput {
   readonly sourceRunId?: string | null;
   readonly confidence?: number | null;
   readonly proposeOnly?: boolean;
+  /** Optional project context recorded on the audit event (e.g. for workspace/user auto-extracted memories). */
+  readonly eventProjectId?: string | null;
+  /** Optional existing workspace memory ID that a pending proposal intends to replace upon approval. */
+  readonly replacesMemoryId?: string | null;
+  /** Optional rationale recorded in the audit event summary for reviewer visibility. */
+  readonly proposalReason?: string | null;
 }
 
 export interface UpdateMemoryInput {
@@ -114,6 +129,7 @@ export interface SupersedeMemoryInput {
   readonly source?: MemorySource;
   readonly sourceRunId?: string | null;
   readonly confidence?: number | null;
+  readonly eventProjectId?: string | null;
 }
 
 export interface ListMemoryEventsFilter {
@@ -133,6 +149,11 @@ export interface UndoMemoryEventResult {
   readonly action: 'deleted_created_memory' | 'restored_superseded_memory';
   readonly removedMemoryId?: string;
   readonly restoredMemory?: MemoryRecord;
+}
+
+export interface RestoreSupersededMemoryResult {
+  readonly memory: MemoryRecord;
+  readonly supersededReplacementId?: string;
 }
 
 function escapeIlikePattern(value: string): string {
@@ -326,7 +347,7 @@ function serializeEventRow(row: AgentMemoryEventRow): MemoryEventRecord {
   };
 }
 
-function formatMemoryBullet(record: MemoryRecord): string {
+export function formatMemoryBullet(record: MemoryRecord): string {
   const metaParts: string[] = [record.category];
   if (record.pinned) metaParts.push('pinned');
   if (record.tags.length > 0) metaParts.push(`tags: ${record.tags.join(', ')}`);
@@ -342,19 +363,139 @@ function formatMemoryBullet(record: MemoryRecord): string {
   return lines.join('\n');
 }
 
+export async function hydrateMemoryLinkedAssets(
+  executor: DbExecutor,
+  workspaceId: string,
+  rows: readonly AgentMemoryRow[],
+): Promise<MemoryRecord[]> {
+  const allAssetIds = new Set<string>();
+  for (const row of rows) {
+    if (Array.isArray(row.linkedAssetIds)) {
+      for (const id of row.linkedAssetIds) {
+        if (id) allAssetIds.add(id);
+      }
+    }
+  }
+
+  const assetMap = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      modality: 'image' | 'video' | 'audio';
+      trashed: boolean;
+      versionId: string | null;
+    }
+  >();
+
+  if (allAssetIds.size > 0) {
+    const joined = await executor
+      .select({
+        id: assets.id,
+        name: assets.name,
+        modality: assets.modality,
+        trashed: assets.trashed,
+        currentVersionId: assets.currentVersionId,
+        resolvedVersionId: assetVersions.id,
+      })
+      .from(assets)
+      .leftJoin(
+        assetVersions,
+        and(
+          eq(assetVersions.id, assets.currentVersionId),
+          eq(assetVersions.workspaceId, workspaceId),
+        ),
+      )
+      .where(
+        and(
+          eq(assets.workspaceId, workspaceId),
+          inArray(assets.id, [...allAssetIds]),
+        ),
+      );
+
+    for (const item of joined) {
+      assetMap.set(item.id, {
+        id: item.id,
+        name: item.name,
+        modality: item.modality,
+        trashed: item.trashed,
+        versionId: item.resolvedVersionId ?? item.currentVersionId ?? null,
+      });
+    }
+  }
+
+  return rows.map((row) => {
+    const ids = Array.isArray(row.linkedAssetIds) ? row.linkedAssetIds : [];
+    const linkedAssets: MemoryLinkedAsset[] = ids.map((assetId) => {
+      const found = assetMap.get(assetId);
+      if (!found || found.trashed) {
+        return {
+          assetId,
+          versionId: null,
+          name: found?.name ?? 'Missing asset',
+          modality: found?.modality ?? 'image',
+          missing: true,
+        };
+      }
+      return {
+        assetId: found.id,
+        versionId: found.versionId,
+        name: found.name,
+        modality: found.modality,
+      };
+    });
+    return serializeMemoryRow(row, linkedAssets);
+  });
+}
+
 export class MemoryService {
   private readonly db: Database;
   private readonly config?: Pick<AppConfig, 'MEMORY_ENABLED' | 'MEMORY_CORE_MAX_CHARS'>;
+  private readonly embedding?: TextEmbeddingService;
+  private readonly logger?: Logger;
   private readonly now: () => Date;
 
   constructor(deps: MemoryServiceDeps) {
     this.db = deps.db;
     this.config = deps.config;
+    this.embedding = deps.embedding;
+    this.logger = deps.logger;
     this.now = deps.now ?? (() => new Date());
   }
 
   isEnabled(): boolean {
     return this.config?.MEMORY_ENABLED !== false;
+  }
+
+  private scheduleEmbeddingBackfill(workspaceId: string, memoryId: string, searchText: string): void {
+    const embedding = this.embedding;
+    if (!embedding?.enabled || !searchText.trim()) return;
+    void (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error('Background memory embedding timed out')), BACKGROUND_EMBED_TIMEOUT_MS);
+      try {
+        const result = await embedding.embedTexts([searchText], { signal: controller.signal });
+        const vector = result.embeddings[0];
+        if (!vector || vector.length !== embedding.dimensions) return;
+        await this.db
+          .update(agentMemories)
+          .set(
+            asUpdate(agentMemories, {
+              embedding: vector,
+              embeddingModel: result.model || embedding.model,
+            }),
+          )
+          .where(and(eq(agentMemories.workspaceId, workspaceId), eq(agentMemories.id, memoryId)));
+      } catch (err) {
+        this.logger?.warn('Non-blocking memory embedding backfill failed', {
+          workspaceId,
+          memoryId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
   }
 
   private async validateLinkedAssets(
@@ -389,83 +530,176 @@ export class MemoryService {
     workspaceId: string,
     rows: readonly AgentMemoryRow[],
   ): Promise<MemoryRecord[]> {
-    const allAssetIds = new Set<string>();
-    for (const row of rows) {
-      if (Array.isArray(row.linkedAssetIds)) {
-        for (const id of row.linkedAssetIds) {
-          if (id) allAssetIds.add(id);
+    const records = await hydrateMemoryLinkedAssets(executor, workspaceId, rows);
+    if (records.length === 0) return records;
+
+    const pendingIds = records.filter((r) => r.status === 'pending').map((r) => r.id);
+    const supersededByIds = [
+      ...new Set(
+        records
+          .map((r) => r.supersededById)
+          .filter((id): id is string => typeof id === 'string' && isUuid(id)),
+      ),
+    ];
+    const creatorIds = [
+      ...new Set(
+        records
+          .filter((r) => r.status === 'pending')
+          .map((r) => r.createdByUserId)
+          .filter((id): id is string => typeof id === 'string' && isUuid(id)),
+      ),
+    ];
+
+    if (pendingIds.length === 0 && supersededByIds.length === 0 && creatorIds.length === 0) {
+      return records;
+    }
+
+    const userNameMap = new Map<string, string>();
+    const proposalEventByMemoryId = new Map<string, AgentMemoryEventRow>();
+    const projectTitleMap = new Map<string, string>();
+    const memoryPreviewMap = new Map<string, MemoryReplacementPreview>();
+    const supersededByTitleMap = new Map<string, string>();
+
+    try {
+      if (creatorIds.length > 0) {
+        const userRows = await executor
+          .select({ id: users.id, displayName: users.displayName, email: users.email })
+          .from(users)
+          .where(inArray(users.id, creatorIds));
+        for (const u of userRows) {
+          const label = u.displayName?.trim() || u.email?.trim() || '';
+          if (label) userNameMap.set(u.id, label);
         }
       }
+
+      if (pendingIds.length > 0) {
+        const evRows = await executor
+          .select()
+          .from(agentMemoryEvents)
+          .where(
+            and(
+              eq(agentMemoryEvents.workspaceId, workspaceId),
+              eq(agentMemoryEvents.eventType, 'proposed'),
+              inArray(agentMemoryEvents.memoryId, pendingIds),
+            ),
+          )
+          .orderBy(desc(agentMemoryEvents.createdAt));
+
+        const sourceProjectIds = new Set<string>();
+        const replacesIds = new Set<string>();
+        for (const ev of evRows) {
+          if (!ev.memoryId || proposalEventByMemoryId.has(ev.memoryId)) continue;
+          proposalEventByMemoryId.set(ev.memoryId, ev);
+          const pid =
+            ev.projectId ??
+            (typeof ev.summary?.sourceProjectId === 'string' && isUuid(ev.summary.sourceProjectId)
+              ? ev.summary.sourceProjectId
+              : null);
+          if (pid) sourceProjectIds.add(pid);
+          const repId =
+            typeof ev.summary?.replacesMemoryId === 'string' && isUuid(ev.summary.replacesMemoryId)
+              ? ev.summary.replacesMemoryId
+              : null;
+          if (repId) replacesIds.add(repId);
+        }
+
+        if (sourceProjectIds.size > 0) {
+          const projRows = await executor
+            .select({ id: projects.id, title: projects.title })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.workspaceId, workspaceId),
+                inArray(projects.id, [...sourceProjectIds]),
+              ),
+            );
+          for (const p of projRows) {
+            if (p.title) projectTitleMap.set(p.id, p.title);
+          }
+        }
+
+        const lookupMemIds = [...new Set([...replacesIds, ...supersededByIds])];
+        if (lookupMemIds.length > 0) {
+          const relatedRows = await executor
+            .select()
+            .from(agentMemories)
+            .where(
+              and(
+                eq(agentMemories.workspaceId, workspaceId),
+                inArray(agentMemories.id, lookupMemIds),
+              ),
+            );
+          for (const rel of relatedRows) {
+            supersededByTitleMap.set(rel.id, rel.title);
+            if (replacesIds.has(rel.id)) {
+              memoryPreviewMap.set(rel.id, {
+                id: rel.id,
+                title: rel.title,
+                content: rel.content,
+                category: rel.category,
+                tags: Array.isArray(rel.tags) ? [...rel.tags] : [],
+              });
+            }
+          }
+        }
+      } else if (supersededByIds.length > 0) {
+        const relatedRows = await executor
+          .select({ id: agentMemories.id, title: agentMemories.title })
+          .from(agentMemories)
+          .where(
+            and(
+              eq(agentMemories.workspaceId, workspaceId),
+              inArray(agentMemories.id, supersededByIds),
+            ),
+          );
+        for (const rel of relatedRows) {
+          supersededByTitleMap.set(rel.id, rel.title);
+        }
+      }
+    } catch {
+      // Optional enrichment (creator name, proposal metadata, replacement title) must never fail core reads.
     }
 
-    const assetMap = new Map<
-      string,
-      {
-        id: string;
-        name: string;
-        modality: 'image' | 'video' | 'audio';
-        trashed: boolean;
-        versionId: string | null;
-      }
-    >();
-
-    if (allAssetIds.size > 0) {
-      const joined = await executor
-        .select({
-          id: assets.id,
-          name: assets.name,
-          modality: assets.modality,
-          trashed: assets.trashed,
-          currentVersionId: assets.currentVersionId,
-          resolvedVersionId: assetVersions.id,
-        })
-        .from(assets)
-        .leftJoin(
-          assetVersions,
-          and(
-            eq(assetVersions.id, assets.currentVersionId),
-            eq(assetVersions.workspaceId, workspaceId),
-          ),
-        )
-        .where(
-          and(
-            eq(assets.workspaceId, workspaceId),
-            inArray(assets.id, [...allAssetIds]),
-          ),
-        );
-
-      for (const item of joined) {
-        assetMap.set(item.id, {
-          id: item.id,
-          name: item.name,
-          modality: item.modality,
-          trashed: item.trashed,
-          versionId: item.resolvedVersionId ?? item.currentVersionId ?? null,
-        });
-      }
-    }
-
-    return rows.map((row) => {
-      const ids = Array.isArray(row.linkedAssetIds) ? row.linkedAssetIds : [];
-      const linkedAssets: MemoryLinkedAsset[] = ids.map((assetId) => {
-        const found = assetMap.get(assetId);
-        if (!found || found.trashed) {
-          return {
-            assetId,
-            versionId: null,
-            name: found?.name ?? 'Missing asset',
-            modality: found?.modality ?? 'image',
-            missing: true,
+    return records.map((record) => {
+      const createdByName = record.createdByUserId ? userNameMap.get(record.createdByUserId) ?? null : null;
+      const supersededByTitle = record.supersededById
+        ? supersededByTitleMap.get(record.supersededById) ?? null
+        : null;
+      let proposalMeta: MemoryProposalMeta | null | undefined;
+      if (record.status === 'pending') {
+        const ev = proposalEventByMemoryId.get(record.id);
+        const sourceProjectId =
+          ev?.projectId ??
+          (typeof ev?.summary?.sourceProjectId === 'string' && isUuid(ev.summary.sourceProjectId)
+            ? ev.summary.sourceProjectId
+            : null);
+        const reason =
+          typeof ev?.summary?.reason === 'string' && ev.summary.reason.trim()
+            ? ev.summary.reason.trim()
+            : null;
+        const replacesMemoryId =
+          typeof ev?.summary?.replacesMemoryId === 'string' && isUuid(ev.summary.replacesMemoryId)
+            ? ev.summary.replacesMemoryId
+            : null;
+        const replacesMemory = replacesMemoryId ? memoryPreviewMap.get(replacesMemoryId) ?? null : null;
+        if (sourceProjectId || reason || replacesMemory) {
+          proposalMeta = {
+            ...(sourceProjectId ? { sourceProjectId, sourceProjectTitle: projectTitleMap.get(sourceProjectId) ?? null } : {}),
+            ...(reason ? { reason } : {}),
+            ...(replacesMemory ? { replacesMemory } : {}),
           };
         }
-        return {
-          assetId: found.id,
-          versionId: found.versionId,
-          name: found.name,
-          modality: found.modality,
-        };
-      });
-      return serializeMemoryRow(row, linkedAssets);
+      }
+
+      if (!createdByName && !supersededByTitle && !proposalMeta) {
+        return record;
+      }
+      return {
+        ...record,
+        ...(createdByName ? { createdByName } : {}),
+        ...(supersededByTitle ? { supersededByTitle } : {}),
+        ...(proposalMeta ? { proposalMeta } : {}),
+      };
     });
   }
 
@@ -834,10 +1068,20 @@ export class MemoryService {
       )
       .returning();
 
+    const eventProjectId =
+      inserted.projectId ??
+      (input.eventProjectId && isUuid(input.eventProjectId) ? input.eventProjectId : null);
+    const replacesMemoryId =
+      input.replacesMemoryId && isUuid(input.replacesMemoryId) ? input.replacesMemoryId : null;
+    const proposalReason =
+      typeof input.proposalReason === 'string' && input.proposalReason.trim()
+        ? input.proposalReason.trim().slice(0, 400)
+        : null;
+
     await this.recordEvent(this.db, {
       workspaceId: auth.workspaceId,
       memoryId: inserted.id,
-      projectId: inserted.projectId ?? null,
+      projectId: eventProjectId,
       runId: sourceRunId,
       actorUserId: auth.userId,
       eventType: status === 'pending' ? 'proposed' : 'created',
@@ -847,8 +1091,15 @@ export class MemoryService {
         category: inserted.category,
         status: inserted.status,
         source: inserted.source,
+        ...(eventProjectId ? { sourceProjectId: eventProjectId } : {}),
+        ...(replacesMemoryId ? { replacesMemoryId } : {}),
+        ...(proposalReason ? { reason: proposalReason } : {}),
       },
     });
+
+    if (inserted.status === 'active') {
+      this.scheduleEmbeddingBackfill(auth.workspaceId, inserted.id, inserted.searchText);
+    }
 
     const [hydrated] = await this.hydrateLinkedAssets(this.db, auth.workspaceId, [inserted]);
     return hydrated;
@@ -966,6 +1217,12 @@ export class MemoryService {
       },
     });
 
+    const contentChanged = nextSearchText !== existing.searchText;
+    const becameActive = existing.status !== 'active' && updated.status === 'active';
+    if (updated.status === 'active' && (contentChanged || becameActive || !updated.embedding)) {
+      this.scheduleEmbeddingBackfill(auth.workspaceId, updated.id, updated.searchText);
+    }
+
     const [hydrated] = await this.hydrateLinkedAssets(this.db, auth.workspaceId, [updated]);
     return hydrated;
   }
@@ -1060,10 +1317,16 @@ export class MemoryService {
         )
         .where(and(eq(agentMemories.workspaceId, auth.workspaceId), eq(agentMemories.id, target.id)));
 
+      const eventProjectId =
+        inserted.projectId ??
+        (replacementInput.eventProjectId && isUuid(replacementInput.eventProjectId)
+          ? replacementInput.eventProjectId
+          : null);
+
       await this.recordEvent(tx, {
         workspaceId: auth.workspaceId,
         memoryId: inserted.id,
-        projectId: inserted.projectId ?? null,
+        projectId: eventProjectId,
         runId: sourceRunId,
         actorUserId: auth.userId,
         eventType: 'superseded',
@@ -1081,6 +1344,8 @@ export class MemoryService {
 
       return inserted;
     });
+
+    this.scheduleEmbeddingBackfill(auth.workspaceId, createdRow.id, createdRow.searchText);
 
     const [hydrated] = await this.hydrateLinkedAssets(this.db, auth.workspaceId, [createdRow]);
     return { memory: hydrated, supersededMemoryId: targetId };
@@ -1171,12 +1436,6 @@ export class MemoryService {
       edits?.importance !== undefined ? normalizeImportance(edits.importance) : existing.importance;
 
     await this.validateLinkedAssets(this.db, auth.workspaceId, nextLinkedAssetIds);
-    await this.assertActiveSoftLimit(this.db, {
-      workspaceId: auth.workspaceId,
-      scope: 'workspace',
-      ownerUserId: null,
-      projectId: null,
-    });
 
     const nextSearchText = buildSearchText({
       title: nextTitle,
@@ -1185,42 +1444,239 @@ export class MemoryService {
       category: nextCategory,
     });
 
-    const [approved] = await this.db
-      .update(agentMemories)
-      .set(
-        asUpdate(agentMemories, {
-          category: nextCategory,
-          title: nextTitle,
-          content: nextContent,
-          tags: nextTags,
-          linkedAssetIds: nextLinkedAssetIds,
-          pinned: nextPinned,
-          importance: nextImportance,
-          searchText: nextSearchText,
-          status: 'active',
-          approvedByUserId: auth.userId,
-          approvedAt: now,
-          updatedAt: now,
-        }),
-      )
-      .where(and(eq(agentMemories.workspaceId, auth.workspaceId), eq(agentMemories.id, existing.id)))
-      .returning();
+    const approved = await this.db.transaction(async (tx) => {
+      // Check if this pending proposal was intended to replace an active workspace memory.
+      let replacesMemory: AgentMemoryRow | null = null;
+      try {
+        const [proposedEv] = await tx
+          .select()
+          .from(agentMemoryEvents)
+          .where(
+            and(
+              eq(agentMemoryEvents.workspaceId, auth.workspaceId),
+              eq(agentMemoryEvents.memoryId, existing.id),
+              eq(agentMemoryEvents.eventType, 'proposed'),
+            ),
+          )
+          .orderBy(desc(agentMemoryEvents.createdAt))
+          .limit(1);
+        const repId =
+          typeof proposedEv?.summary?.replacesMemoryId === 'string' &&
+          isUuid(proposedEv.summary.replacesMemoryId)
+            ? proposedEv.summary.replacesMemoryId
+            : null;
+        if (repId && repId !== existing.id) {
+          const [candidate] = await tx
+            .select()
+            .from(agentMemories)
+            .where(
+              and(
+                eq(agentMemories.workspaceId, auth.workspaceId),
+                eq(agentMemories.id, repId),
+                eq(agentMemories.scope, 'workspace'),
+                eq(agentMemories.status, 'active'),
+              ),
+            )
+            .limit(1);
+          if (candidate) {
+            replacesMemory = candidate;
+          }
+        }
+      } catch {
+        replacesMemory = null;
+      }
 
-    await this.recordEvent(this.db, {
-      workspaceId: auth.workspaceId,
-      memoryId: approved.id,
-      projectId: null,
-      actorUserId: auth.userId,
-      eventType: 'approved',
-      summary: {
-        title: approved.title,
-        scope: approved.scope,
-        category: approved.category,
-      },
+      if (!replacesMemory) {
+        await this.assertActiveSoftLimit(tx, {
+          workspaceId: auth.workspaceId,
+          scope: 'workspace',
+          ownerUserId: null,
+          projectId: null,
+        });
+      }
+
+      const [updatedApproved] = await tx
+        .update(agentMemories)
+        .set(
+          asUpdate(agentMemories, {
+            category: nextCategory,
+            title: nextTitle,
+            content: nextContent,
+            tags: nextTags,
+            linkedAssetIds: nextLinkedAssetIds,
+            pinned: nextPinned,
+            importance: nextImportance,
+            searchText: nextSearchText,
+            status: 'active',
+            approvedByUserId: auth.userId,
+            approvedAt: now,
+            updatedAt: now,
+          }),
+        )
+        .where(and(eq(agentMemories.workspaceId, auth.workspaceId), eq(agentMemories.id, existing.id)))
+        .returning();
+
+      if (replacesMemory) {
+        await tx
+          .update(agentMemories)
+          .set(
+            asUpdate(agentMemories, {
+              status: 'superseded',
+              supersededById: updatedApproved.id,
+              updatedAt: now,
+            }),
+          )
+          .where(
+            and(eq(agentMemories.workspaceId, auth.workspaceId), eq(agentMemories.id, replacesMemory.id)),
+          );
+
+        await this.recordEvent(tx, {
+          workspaceId: auth.workspaceId,
+          memoryId: updatedApproved.id,
+          projectId: null,
+          actorUserId: auth.userId,
+          eventType: 'superseded',
+          summary: {
+            title: updatedApproved.title,
+            previousTitle: replacesMemory.title,
+            previousMemoryId: replacesMemory.id,
+            newMemoryId: updatedApproved.id,
+            previousStatus: replacesMemory.status,
+            scope: updatedApproved.scope,
+            category: updatedApproved.category,
+            source: updatedApproved.source,
+          },
+        });
+      }
+
+      await this.recordEvent(tx, {
+        workspaceId: auth.workspaceId,
+        memoryId: updatedApproved.id,
+        projectId: null,
+        actorUserId: auth.userId,
+        eventType: 'approved',
+        summary: {
+          title: updatedApproved.title,
+          scope: updatedApproved.scope,
+          category: updatedApproved.category,
+          ...(replacesMemory ? { supersededMemoryId: replacesMemory.id } : {}),
+        },
+      });
+
+      return updatedApproved;
     });
+
+    this.scheduleEmbeddingBackfill(auth.workspaceId, approved.id, approved.searchText);
 
     const [hydrated] = await this.hydrateLinkedAssets(this.db, auth.workspaceId, [approved]);
     return hydrated;
+  }
+
+  /**
+   * Restores a soft-archived `superseded` memory back to `active`, soft-archiving any still-active
+   * replacement memory so full version history is preserved without silent hard deletion.
+   */
+  async restoreSupersededMemory(
+    auth: AuthContext,
+    memoryId: string,
+  ): Promise<RestoreSupersededMemoryResult> {
+    const result = await this.db.transaction(async (tx) => {
+      const target = await this.loadRowByIdOrThrow(tx, auth.workspaceId, memoryId);
+      await this.assertRowWriteAccess(tx, auth, target);
+
+      if (target.status !== 'superseded') {
+        throw new CloudError(
+          'INVALID_ARGUMENT',
+          `Only superseded memories can be restored (current status: '${target.status}').`,
+          { status: 400, applied: false },
+        );
+      }
+
+      const now = this.now();
+      let supersededReplacementId: string | undefined;
+
+      if (target.supersededById && isUuid(target.supersededById)) {
+        const [replacement] = await tx
+          .select()
+          .from(agentMemories)
+          .where(
+            and(
+              eq(agentMemories.workspaceId, auth.workspaceId),
+              eq(agentMemories.id, target.supersededById),
+            ),
+          )
+          .limit(1);
+        if (replacement && replacement.status === 'active') {
+          await this.assertRowWriteAccess(tx, auth, replacement);
+          await tx
+            .update(agentMemories)
+            .set(
+              asUpdate(agentMemories, {
+                status: 'superseded',
+                supersededById: target.id,
+                updatedAt: now,
+              }),
+            )
+            .where(
+              and(eq(agentMemories.workspaceId, auth.workspaceId), eq(agentMemories.id, replacement.id)),
+            );
+          supersededReplacementId = replacement.id;
+        }
+      }
+
+      if (!supersededReplacementId) {
+        await this.assertActiveSoftLimit(tx, {
+          workspaceId: auth.workspaceId,
+          scope: target.scope,
+          ownerUserId: target.ownerUserId ?? null,
+          projectId: target.projectId ?? null,
+        });
+      }
+
+      const [restored] = await tx
+        .update(agentMemories)
+        .set(
+          asUpdate(agentMemories, {
+            status: 'active',
+            supersededById: null,
+            updatedAt: now,
+          }),
+        )
+        .where(and(eq(agentMemories.workspaceId, auth.workspaceId), eq(agentMemories.id, target.id)))
+        .returning();
+
+      await this.recordEvent(tx, {
+        workspaceId: auth.workspaceId,
+        memoryId: restored.id,
+        projectId: restored.projectId ?? null,
+        actorUserId: auth.userId,
+        eventType: 'updated',
+        summary: {
+          action: 'restored_superseded',
+          restoredMemoryId: restored.id,
+          ...(supersededReplacementId ? { supersededReplacementId } : {}),
+          title: restored.title,
+          scope: restored.scope,
+          category: restored.category,
+        },
+      });
+
+      return { restored, supersededReplacementId };
+    });
+
+    this.scheduleEmbeddingBackfill(
+      auth.workspaceId,
+      result.restored.id,
+      result.restored.searchText,
+    );
+
+    const [hydrated] = await this.hydrateLinkedAssets(this.db, auth.workspaceId, [result.restored]);
+    return {
+      memory: hydrated,
+      ...(result.supersededReplacementId
+        ? { supersededReplacementId: result.supersededReplacementId }
+        : {}),
+    };
   }
 
   async undoMemoryEvent(auth: AuthContext, eventId: string): Promise<UndoMemoryEventResult> {

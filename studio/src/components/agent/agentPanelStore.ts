@@ -10,6 +10,8 @@ import {
   type LocalAgentProviderId,
   type LocalAgentToolStep,
 } from '../../../../shared/local-agent-chat';
+import type { MemoryEventRecord, RecalledMemorySummary } from '../../../../shared/memory';
+import { listMemoryEvents, undoMemoryEvent } from '../../motion/memoryClient';
 import {
   abortLocalAgentRun,
   attachDesktopLocalAgentRun,
@@ -27,6 +29,8 @@ export interface ProjectAgentState {
   readonly running: boolean;
   readonly activeRunId: string | null;
   readonly error: string | null;
+  readonly useMemory: boolean;
+  readonly memoryEvents: readonly MemoryEventRecord[];
 }
 
 const EMPTY_PROJECT_STATE: ProjectAgentState = {
@@ -37,6 +41,8 @@ const EMPTY_PROJECT_STATE: ProjectAgentState = {
   running: false,
   activeRunId: null,
   error: null,
+  useMemory: true,
+  memoryEvents: [],
 };
 
 export interface PendingAgentPrompt {
@@ -227,6 +233,9 @@ interface AgentPanelStoreState {
   setColumnWidth: (width: number) => void;
   setMode: (mode: AgentWorkflowMode) => void;
   setIncludeContext: (include: boolean) => void;
+  setProjectUseMemory: (projectId: string, useMemory: boolean) => void;
+  refreshProjectMemoryEvents: (projectId: string) => Promise<void>;
+  undoMessageMemoryEvent: (projectId: string, messageId: string, eventId: string) => Promise<void>;
   queuePendingPrompt: (entry: {
     projectId: string;
     prompt: string;
@@ -275,6 +284,36 @@ function makeClientId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function mergeUniqueRecalled(
+  existing: readonly RecalledMemorySummary[] | undefined,
+  incoming: readonly RecalledMemorySummary[],
+): readonly RecalledMemorySummary[] {
+  if (!existing || existing.length === 0) return [...incoming];
+  const seen = new Set(existing.map((item) => item.id));
+  const out = [...existing];
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function mergeUniqueMemoryEvents(
+  existing: readonly MemoryEventRecord[] | undefined,
+  incoming: readonly MemoryEventRecord[],
+): readonly MemoryEventRecord[] {
+  if (!existing || existing.length === 0) return [...incoming];
+  const seen = new Set(existing.map((item) => item.id));
+  const out = [...existing];
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
 function createTurnStreamController(params: {
   readonly set: (updater: (state: AgentPanelStoreState) => Partial<AgentPanelStoreState>) => void;
   readonly projectId: string;
@@ -283,6 +322,7 @@ function createTurnStreamController(params: {
   readonly initialSawToolCalls?: boolean;
   readonly preferLongerCompletedText?: boolean;
   readonly onToolsCompleted?: () => void;
+  readonly onMemoryToolsCompleted?: (messageId: string, runId: string) => void;
 }) {
   const {
     set,
@@ -291,8 +331,10 @@ function createTurnStreamController(params: {
     provider,
     preferLongerCompletedText = false,
     onToolsCompleted,
+    onMemoryToolsCompleted,
   } = params;
   let sawToolCalls = Boolean(params.initialSawToolCalls);
+  let sawMemoryToolCalls = false;
   let sawTerminalEvent = false;
 
   const updateAssistant = (updater: (msg: LocalAgentChatMessage) => LocalAgentChatMessage) => {
@@ -316,12 +358,24 @@ function createTurnStreamController(params: {
       case 'run_started':
         set((state) => {
           const prev = getProjectSlice(state.byProject, projectId);
+          const nextMessages = prev.messages.map((msg) =>
+            msg.id === assistantMsgId
+              ? {
+                  ...msg,
+                  runId: event.runId,
+                  ...(event.recalledMemories && event.recalledMemories.length > 0
+                    ? { recalledMemories: mergeUniqueRecalled(msg.recalledMemories, event.recalledMemories) }
+                    : {}),
+                }
+              : msg,
+          );
           return {
             byProject: {
               ...state.byProject,
               [projectId]: {
                 ...prev,
                 activeRunId: event.runId,
+                messages: nextMessages,
                 threads: event.cliSessionId
                   ? { ...prev.threads, [event.provider]: event.cliSessionId }
                   : prev.threads,
@@ -329,6 +383,26 @@ function createTurnStreamController(params: {
             },
           };
         });
+        break;
+
+      case 'memory_recalled':
+        if (event.memories.length > 0) {
+          updateAssistant((msg) => ({
+            ...msg,
+            runId: msg.runId ?? event.runId,
+            recalledMemories: mergeUniqueRecalled(msg.recalledMemories, event.memories),
+          }));
+        }
+        break;
+
+      case 'memory_saved':
+        if (event.events.length > 0) {
+          updateAssistant((msg) => ({
+            ...msg,
+            runId: msg.runId ?? event.runId,
+            memoryEvents: mergeUniqueMemoryEvents(msg.memoryEvents, event.events),
+          }));
+        }
         break;
 
       case 'text_delta':
@@ -347,6 +421,9 @@ function createTurnStreamController(params: {
 
       case 'tool_call':
         sawToolCalls = true;
+        if (/memory/i.test(event.name)) {
+          sawMemoryToolCalls = true;
+        }
         updateAssistant((msg) => {
           const existing = msg.toolSteps ?? [];
           const already = existing.find((step) => step.callId === event.callId);
@@ -371,6 +448,9 @@ function createTurnStreamController(params: {
         break;
 
       case 'tool_result':
+        if (/memory/i.test(event.name)) {
+          sawMemoryToolCalls = true;
+        }
         updateAssistant((msg) => {
           const existing = msg.toolSteps ?? [];
           const found = existing.some((step) => step.callId === event.callId);
@@ -433,6 +513,9 @@ function createTurnStreamController(params: {
         });
         if (sawToolCalls) {
           triggerProjectRefresh(projectId, onToolsCompleted);
+        }
+        if (sawMemoryToolCalls) {
+          onMemoryToolsCompleted?.(event.messageId || assistantMsgId, event.runId);
         }
         break;
 
@@ -590,6 +673,7 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
           byProject: {
             ...state.byProject,
             [projectId]: {
+              ...latest,
               loaded: true,
               loadingHistory: false,
               messages: nextMessages,
@@ -780,6 +864,90 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
     set({ includeContext });
   },
 
+  setProjectUseMemory(projectId, useMemory) {
+    if (!projectId) return;
+    set((state) => {
+      const prev = getProjectSlice(state.byProject, projectId);
+      return {
+        byProject: {
+          ...state.byProject,
+          [projectId]: {
+            ...prev,
+            useMemory,
+          },
+        },
+      };
+    });
+  },
+
+  async refreshProjectMemoryEvents(projectId) {
+    if (!projectId) return;
+    try {
+      const events = await listMemoryEvents({ projectId, limit: 50 });
+      const writeEventsByRunId = new Map<string, MemoryEventRecord[]>();
+      for (const ev of events) {
+        if (
+          !ev.runId ||
+          (ev.eventType !== 'created' && ev.eventType !== 'proposed' && ev.eventType !== 'superseded')
+        ) {
+          continue;
+        }
+        const list = writeEventsByRunId.get(ev.runId) ?? [];
+        list.push(ev);
+        writeEventsByRunId.set(ev.runId, list);
+      }
+      set((state) => {
+        const prev = getProjectSlice(state.byProject, projectId);
+        return {
+          byProject: {
+            ...state.byProject,
+            [projectId]: {
+              ...prev,
+              memoryEvents: events,
+              messages:
+                writeEventsByRunId.size > 0
+                  ? prev.messages.map((msg) => {
+                      const matched = msg.runId ? writeEventsByRunId.get(msg.runId) : undefined;
+                      if (!matched || matched.length === 0) return msg;
+                      return {
+                        ...msg,
+                        memoryEvents: mergeUniqueMemoryEvents(msg.memoryEvents, matched),
+                      };
+                    })
+                  : prev.messages,
+            },
+          },
+        };
+      });
+    } catch {
+      // Non-critical sidebar feedback; ignore transient failures.
+    }
+  },
+
+  async undoMessageMemoryEvent(projectId, messageId, eventId) {
+    await undoMemoryEvent(eventId);
+    set((state) => {
+      const prev = getProjectSlice(state.byProject, projectId);
+      return {
+        byProject: {
+          ...state.byProject,
+          [projectId]: {
+            ...prev,
+            memoryEvents: prev.memoryEvents.filter((ev) => ev.id !== eventId),
+            messages: prev.messages.map((msg) =>
+              msg.id === messageId
+                ? {
+                    ...msg,
+                    memoryEvents: (msg.memoryEvents ?? []).filter((ev) => ev.id !== eventId),
+                  }
+                : msg,
+            ),
+          },
+        },
+      };
+    });
+  },
+
   setColumnOpen(open) {
     set((state) => {
       persistColumnState({ open, width: state.columnWidth });
@@ -840,10 +1008,12 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
     if (slice.running) return;
 
     const { provider, modelByProvider, mode, includeContext } = get();
+    const useMemory = slice.useMemory;
     const selectedModel = modelByProvider[provider]?.trim() || undefined;
     const userMsgId = makeClientId('user');
     const assistantMsgId = makeClientId('assistant');
     const nowIso = new Date().toISOString();
+    const turnStartedMs = Date.now() - 1000;
 
     const userMsg: LocalAgentChatMessage = {
       id: userMsgId,
@@ -891,6 +1061,43 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
       assistantMsgId,
       provider,
       onToolsCompleted,
+      onMemoryToolsCompleted: (finalMessageId, runId) => {
+        void listMemoryEvents({ projectId, limit: 25 })
+          .then((events) => {
+            const writeEvents = events.filter((ev) => {
+              if (ev.eventType !== 'created' && ev.eventType !== 'proposed' && ev.eventType !== 'superseded') {
+                return false;
+              }
+              if (ev.runId && ev.runId === runId) return true;
+              const ts = Date.parse(ev.createdAt);
+              return Number.isFinite(ts) && ts >= turnStartedMs;
+            });
+            set((state) => {
+              const prev = getProjectSlice(state.byProject, projectId);
+              return {
+                byProject: {
+                  ...state.byProject,
+                  [projectId]: {
+                    ...prev,
+                    memoryEvents: events,
+                    messages:
+                      writeEvents.length > 0
+                        ? prev.messages.map((msg) =>
+                            msg.id === finalMessageId || msg.id === assistantMsgId
+                              ? {
+                                  ...msg,
+                                  memoryEvents: mergeUniqueMemoryEvents(msg.memoryEvents, writeEvents),
+                                }
+                              : msg,
+                          )
+                        : prev.messages,
+                  },
+                },
+              };
+            });
+          })
+          .catch(() => {});
+      },
     });
 
     try {
@@ -900,6 +1107,7 @@ export const useAgentPanelStore = create<AgentPanelStoreState>((set, get) => ({
           provider,
           mode,
           prompt: trimmed,
+          useMemory,
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(includeContext && editorContext ? { editorContext } : {}),
           ...(attachmentPaths && attachmentPaths.length > 0 ? { attachmentPaths } : {}),

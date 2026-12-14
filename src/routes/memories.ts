@@ -252,5 +252,13 @@ export function createMemoryRoutes(deps: MemoryRoutesDeps): Hono {
     return c.json({ memory }, 200);
   });
 
+  // POST /:id/restore — restore a superseded memory back to active
+  app.post('/:id/restore', async (c) => {
+    const auth = resolveAuth(c, deps);
+    const id = c.req.param('id');
+    const result = await memoryService.restoreSupersededMemory(auth, id);
+    return c.json(result, 200);
+  });
+
   return app;
 }

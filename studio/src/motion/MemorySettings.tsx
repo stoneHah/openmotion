@@ -7,6 +7,7 @@ import {
   type MemoryCategory,
   type MemoryLinkedAsset,
   type MemoryRecord,
+  type MemorySource,
 } from '../../../shared/memory';
 import { assetMediaUrl } from '../../../shared/asset-library';
 import { RemixIcon } from '../icons/RemixIcons';
@@ -20,6 +21,7 @@ import {
   createMemory,
   deleteMemory,
   listMemories,
+  restoreSupersededMemory,
   reviewMemory,
   updateMemory,
 } from './memoryClient';
@@ -38,6 +40,12 @@ function assetModalityIcon(modality: MemoryLinkedAsset['modality']): string {
   return 'image-line';
 }
 
+function proposalSourceLabel(source: MemorySource, t: (key: string) => string): string {
+  if (source === 'auto_extract') return t('Auto-extracted');
+  if (source === 'agent_tool') return t('Agent proposal');
+  return t('Manual proposal');
+}
+
 export function MemorySettings() {
   const { t } = useI18n();
   const toast = useToast();
@@ -50,6 +58,8 @@ export function MemorySettings() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | 'all'>('all');
   const [items, setItems] = useState<readonly MemoryRecord[]>([]);
+  const [supersededItems, setSupersededItems] = useState<readonly MemoryRecord[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -79,7 +89,12 @@ export function MemorySettings() {
         tab === 'pending'
           ? response.items
           : response.items.filter((item) => item.status === 'active' || item.status === 'disabled');
+      const archivedItems =
+        tab === 'pending'
+          ? []
+          : response.items.filter((item) => item.status === 'superseded');
       setItems(visibleItems);
+      setSupersededItems(archivedItems);
       setPendingCount(response.pendingCount);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : t('Could not load memories.'));
@@ -215,6 +230,19 @@ export function MemorySettings() {
       await loadList();
     } catch (error) {
       toast.showToast(error instanceof Error ? error.message : t('Could not review proposal.'), 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRestore = async (record: MemoryRecord) => {
+    setBusyId(record.id);
+    try {
+      await restoreSupersededMemory(record.id);
+      toast.showToast(t('Previous memory version restored.'), 'info');
+      await loadList();
+    } catch (error) {
+      toast.showToast(error instanceof Error ? error.message : t('Could not restore memory.'), 'error');
     } finally {
       setBusyId(null);
     }
@@ -393,6 +421,16 @@ export function MemorySettings() {
                           {t('Pending review')}
                         </span>
                       )}
+                      {record.status === 'pending' && (
+                        <span className="om-badge" data-proposal-source-badge={record.source}>
+                          {proposalSourceLabel(record.source, t)}
+                        </span>
+                      )}
+                      {record.status === 'pending' && typeof record.confidence === 'number' && (
+                        <span className="om-badge">
+                          {t('Confidence {percent}%', { percent: Math.round(record.confidence * 100) })}
+                        </span>
+                      )}
                       <span className="om-badge">
                         {t('Priority {level}/5', { level: record.importance })}
                       </span>
@@ -495,7 +533,58 @@ export function MemorySettings() {
                   </div>
                 </div>
 
-                <p className="om-memory-content">{record.content}</p>
+                {tab === 'pending' &&
+                  (record.createdByName ||
+                    record.proposalMeta?.sourceProjectTitle ||
+                    record.proposalMeta?.reason) && (
+                    <div className="om-memory-proposal-meta" data-proposal-source="true">
+                      {record.createdByName && (
+                        <span className="om-memory-proposal-meta-item">
+                          <RemixIcon name="user-3-line" size={13} aria-hidden />
+                          <span>{t('Proposed by {name}', { name: record.createdByName })}</span>
+                        </span>
+                      )}
+                      {record.proposalMeta?.sourceProjectTitle && (
+                        <span className="om-memory-proposal-meta-item">
+                          <RemixIcon name="film-line" size={13} aria-hidden />
+                          <span>
+                            {t('From project: {title}', {
+                              title: record.proposalMeta.sourceProjectTitle,
+                            })}
+                          </span>
+                        </span>
+                      )}
+                      {record.proposalMeta?.reason && (
+                        <span className="om-memory-proposal-meta-item">
+                          <RemixIcon name="information-line" size={13} aria-hidden />
+                          <span>{record.proposalMeta.reason}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                {tab === 'pending' && record.proposalMeta?.replacesMemory ? (
+                  <div className="om-memory-diff" data-proposal-diff="true">
+                    <div className="om-memory-diff-col" data-diff-role="previous">
+                      <span className="om-memory-diff-label">
+                        {t('Current active memory (will be archived)')}
+                      </span>
+                      <strong className="om-memory-diff-title">
+                        {record.proposalMeta.replacesMemory.title}
+                      </strong>
+                      <p className="om-memory-content">
+                        {record.proposalMeta.replacesMemory.content}
+                      </p>
+                    </div>
+                    <div className="om-memory-diff-col" data-diff-role="proposed">
+                      <span className="om-memory-diff-label">{t('Proposed update')}</span>
+                      <strong className="om-memory-diff-title">{record.title}</strong>
+                      <p className="om-memory-content">{record.content}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="om-memory-content">{record.content}</p>
+                )}
 
                 {record.tags.length > 0 && (
                   <div className="om-memory-tags">
@@ -533,6 +622,72 @@ export function MemorySettings() {
             );
           })}
         </div>
+      )}
+
+      {!loadError && !loading && tab !== 'pending' && supersededItems.length > 0 && (
+        <section className="om-memory-history" data-memory-history="true">
+          <Button
+            type="button"
+            variant="plain"
+            className="om-memory-history-toggle"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((prev) => !prev)}
+          >
+            <RemixIcon name="history-line" size={15} aria-hidden />
+            <span>{t('History & replaced ({count})', { count: supersededItems.length })}</span>
+            <RemixIcon
+              name={historyOpen ? 'arrow-up-s-line' : 'arrow-down-s-line'}
+              size={15}
+              aria-hidden
+            />
+          </Button>
+
+          {historyOpen && (
+            <div className="om-memory-list">
+              {supersededItems.map((record) => {
+                const isWritable = record.scope === 'user' || canManageWorkspace;
+                const isBusy = busyId === record.id;
+                return (
+                  <article
+                    key={record.id}
+                    className="om-card om-memory-card om-memory-card-archived"
+                    data-superseded-memory-id={record.id}
+                  >
+                    <div className="om-memory-card-head">
+                      <div className="om-memory-card-title-group">
+                        <h3 className="om-subtitle">{record.title}</h3>
+                        <div className="om-memory-card-badges">
+                          <span className="om-badge">{t(MEMORY_CATEGORY_LABELS[record.category])}</span>
+                          <span className="om-badge">{t('Replaced')}</span>
+                          {record.supersededByTitle && (
+                            <span className="om-badge">
+                              {t('Replaced by {title}', { title: record.supersededByTitle })}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {isWritable && (
+                        <div className="om-memory-card-actions">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            className="om-button h-auto"
+                            disabled={isBusy}
+                            onClick={() => void handleRestore(record)}
+                          >
+                            <RemixIcon name="arrow-go-back-line" size={14} aria-hidden />
+                            {t('Restore')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                    <p className="om-memory-content">{record.content}</p>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {editorState && (

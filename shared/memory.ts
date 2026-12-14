@@ -55,6 +55,21 @@ export interface MemoryLinkedAsset {
   readonly missing?: boolean;
 }
 
+export interface MemoryReplacementPreview {
+  readonly id: string;
+  readonly title: string;
+  readonly content: string;
+  readonly category: MemoryCategory;
+  readonly tags: readonly string[];
+}
+
+export interface MemoryProposalMeta {
+  readonly sourceProjectId?: string | null;
+  readonly sourceProjectTitle?: string | null;
+  readonly reason?: string | null;
+  readonly replacesMemory?: MemoryReplacementPreview | null;
+}
+
 export interface MemoryRecord {
   readonly id: string;
   readonly workspaceId: string;
@@ -74,9 +89,12 @@ export interface MemoryRecord {
   readonly sourceRunId: string | null;
   readonly confidence: number | null;
   readonly supersededById: string | null;
+  readonly supersededByTitle?: string | null;
   readonly createdByUserId: string | null;
+  readonly createdByName?: string | null;
   readonly approvedByUserId: string | null;
   readonly approvedAt: string | null;
+  readonly proposalMeta?: MemoryProposalMeta | null;
   readonly lastUsedAt: string | null;
   readonly useCount: number;
   readonly createdAt: string;

@@ -148,6 +148,8 @@ import { ExportService } from '../services/export-service.ts';
 import { GameAssetSearchService } from '../services/game-asset-search-service.ts';
 import { GameCatalogService } from '../services/game-catalog-service.ts';
 import { LocalAgentRunnerService } from '../services/local-agent/index.ts';
+import { createTextEmbeddingService, type TextEmbeddingService } from '../services/embedding-service.ts';
+import { MemorySearchService } from '../services/memory-search-service.ts';
 import { MemoryService } from '../services/memory-service.ts';
 import {
   createPlatformModelGateway,
@@ -348,7 +350,8 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
 const ACTIVE_JOB_STATES = ['queued', 'running', 'cancelling'] as const;
 
 export type ApiQueuesPort = StudioQueuesPort &
-  Pick<QueueService, 'enqueueMediaIngest' | 'enqueueMediaGenerate' | 'enqueueRenderExport' | 'renderExport'>;
+  Pick<QueueService, 'enqueueMediaIngest' | 'enqueueMediaGenerate' | 'enqueueRenderExport' | 'renderExport'> &
+  Partial<Pick<QueueService, 'enqueueMemoryExtract'>>;
 
 export type ApiEventBusPort = StudioEventBusPort &
   McpEventBusPort & {
@@ -382,7 +385,9 @@ export interface CreateApiAppDeps {
   readonly gameAssetSearch?: GameAssetSearchService;
   readonly gameAssetSearchFetcher?: typeof fetch;
   readonly localAgentRunner?: LocalAgentRunnerService;
+  readonly embedding?: TextEmbeddingService;
   readonly memory?: MemoryService;
+  readonly memorySearch?: MemorySearchService;
   readonly checkDbHealth?: () => Promise<boolean>;
   readonly checkRedisHealth?: () => Promise<boolean>;
   readonly checkStorageHealth?: () => Promise<boolean>;
@@ -407,7 +412,9 @@ export interface ApiAppServices {
   readonly mediaJobs: MediaJobPort;
   readonly mcpDispatcher: McpToolDispatcher;
   readonly localAgentRunner: LocalAgentRunnerService;
+  readonly embedding: TextEmbeddingService;
   readonly memory: MemoryService;
+  readonly memorySearch: MemorySearchService;
 }
 
 export interface ApiServerHandle {
@@ -1445,6 +1452,7 @@ function createMcpDomainPorts(deps: {
   importAssets: CloudImportAssetsService;
   gateway: PlatformModelGateway;
   memory: MemoryService;
+  memorySearch: MemorySearchService;
   mediaJobs: MediaJobPort & {
     handleMediaAction(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   };
@@ -2285,6 +2293,7 @@ function createMcpDomainPorts(deps: {
     importAssets: deps.importAssets,
     gateway: deps.gateway,
     memory: deps.memory,
+    memorySearch: deps.memorySearch,
     async getWorkspaceDefaultModels(workspaceId) {
       const ws = await deps.authStore.findWorkspaceById(workspaceId);
       return (ws?.defaultModels ?? {}) as Record<string, string | undefined>;
@@ -2419,7 +2428,9 @@ export function createApiApp(deps: CreateApiAppDeps): {
     config,
   });
   const mediaJobs = createCloudMediaJobsPort({ db, queues, eventBus, assets, cloudTracking });
-  const memory = deps.memory ?? new MemoryService({ db, config });
+  const embedding = deps.embedding ?? createTextEmbeddingService(config);
+  const memory = deps.memory ?? new MemoryService({ db, config, embedding, logger });
+  const memorySearch = deps.memorySearch ?? new MemorySearchService({ db, config, embedding, logger });
 
   const mcpDispatcher = new McpToolDispatcher(
     config,
@@ -2442,6 +2453,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
       importAssets,
       gateway,
       memory,
+      memorySearch,
       mediaJobs,
       cloudTracking,
     }),
@@ -2456,6 +2468,12 @@ export function createApiApp(deps: CreateApiAppDeps): {
       workspace,
       files,
       memory,
+      memorySearch,
+      ...(deps.queues.enqueueMemoryExtract
+        ? {
+            enqueueMemoryExtract: (payload) => deps.queues.enqueueMemoryExtract!(payload),
+          }
+        : {}),
       logger,
       resolveMcpConnection: async (auth, options) => {
         const credential = await createEphemeralPat(
@@ -2537,7 +2555,9 @@ export function createApiApp(deps: CreateApiAppDeps): {
     mediaJobs,
     mcpDispatcher,
     localAgentRunner,
+    embedding,
     memory,
+    memorySearch,
   };
 
   const amrIdentity =

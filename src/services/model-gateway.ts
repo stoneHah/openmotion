@@ -111,6 +111,19 @@ export interface TranscriptSegment {
   readonly text: string;
 }
 
+export interface GatewayCompleteJsonInput {
+  readonly systemPrompt: string;
+  readonly userPrompt: string;
+  readonly modelId?: string;
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+}
+
+export interface GatewayCompleteJsonResult<T = Record<string, unknown>> {
+  readonly data: T;
+  readonly model: string;
+}
+
 export interface PlatformModelGateway {
   readonly providerId: 'opendesign';
   readonly mode: 'opendesign' | 'newapi' | 'mock';
@@ -142,6 +155,10 @@ export interface PlatformModelGateway {
       parameters?: Record<string, unknown>;
     },
   ): Promise<TranscriptSegment[]>;
+  completeJson?<T = Record<string, unknown>>(
+    ctx: GatewayCallContext,
+    input: GatewayCompleteJsonInput,
+  ): Promise<GatewayCompleteJsonResult<T>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +304,7 @@ export function createPlatformModelGateway(
         | 'NEW_API_API_KEY'
         | 'NEW_API_MODEL_CATALOG_JSON'
         | 'NEW_API_ASR_MODEL'
+        | 'NEW_API_MEMORY_MODEL'
         | 'ALLOW_DOH_FAKEIP_FALLBACK'
       >
     >,
@@ -312,6 +330,7 @@ export function createPlatformModelGateway(
       ...(resolveApiKey ? { resolveApiKey } : {}),
       catalogOverridesJson: config.NEW_API_MODEL_CATALOG_JSON,
       defaultAsrModel: config.NEW_API_ASR_MODEL,
+      defaultMemoryModel: config.NEW_API_MEMORY_MODEL,
       allowDohFakeIpFallback: config.ALLOW_DOH_FAKEIP_FALLBACK,
       ...options.newapi,
     });

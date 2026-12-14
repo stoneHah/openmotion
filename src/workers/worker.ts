@@ -9,6 +9,7 @@ import {
   type BlobGcJobName,
   type MediaGenerateJobName,
   type MediaIngestJobName,
+  type MemoryExtractJobName,
   type RenderExportJobName,
 } from '../contracts/jobs.ts';
 import type { StoragePort } from '../contracts/storage.ts';
@@ -23,13 +24,18 @@ import {
   validateBlobGcPayload,
   validateMediaGeneratePayload,
   validateMediaIngestPayload,
+  validateMemoryExtractPayload,
   validateRenderExportPayload,
 } from '../infra/queues.ts';
 import { RedisEventBus, createRedisClient, jobChannel } from '../infra/redis.ts';
 import { ShutdownCoordinator } from '../infra/shutdown.ts';
 import { StorageService } from '../infra/storage.ts';
 import { RedisCatalogFilmstripBakeState } from '../services/catalog-filmstrip-autobake.ts';
+import { createTextEmbeddingService } from '../services/embedding-service.ts';
+import { MemoryService } from '../services/memory-service.ts';
+import { MockModelGateway } from '../services/mock-model-adapter.ts';
 import { processBlobGcJob } from './blob-gc.ts';
+import { processMemoryExtractJob } from './memory-extract.ts';
 import {
   isMediaGenerateRateLimitedDelayedResult,
   processMediaGenerateJob,
@@ -80,6 +86,7 @@ const MINIMAL_MOCK_PNG = Buffer.from(
  */
 function createFallbackWorkerModelGateway(config: AppConfig): PlatformModelGateway {
   if (config.MODEL_GATEWAY_MODE === 'mock') {
+    const mockHelper = new MockModelGateway();
     return {
       providerId: 'opendesign',
       async listMediaModels() {
@@ -112,6 +119,9 @@ function createFallbackWorkerModelGateway(config: AppConfig): PlatformModelGatew
             controller.close();
           },
         });
+      },
+      completeJson(ctx, input) {
+        return mockHelper.completeJson(ctx, input);
       },
     };
   }
@@ -277,6 +287,7 @@ export async function runMediaGenerateQueueJob(
  * - `media-ingest` (`concurrency = config.MEDIA_CONCURRENCY`)
  * - `media-generate` (`concurrency = config.MEDIA_CONCURRENCY`, `attempts: 1`)
  * - `blob-gc` (`concurrency = 1`, repeatable schedulers)
+ * - `memory-extract` (`concurrency = 2`, background Agent memory distillation)
  */
 export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]> {
   const { config, db, storage, eventBus, queues, logger, workerId, modelGateway, cloudTracking, shutdown } = deps;
@@ -285,6 +296,10 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
   const ingestConn = createRedisClient(config.REDIS_URL, 'bullmq');
   const generateConn = createRedisClient(config.REDIS_URL, 'bullmq');
   const gcConn = createRedisClient(config.REDIS_URL, 'bullmq');
+  const memoryExtractConn = createRedisClient(config.REDIS_URL, 'bullmq');
+
+  const embedding = createTextEmbeddingService(config);
+  const memoryService = new MemoryService({ db, config, embedding, logger });
 
   const mediaIngestWorker = new Worker(
     QUEUE_NAMES.mediaIngest,
@@ -349,7 +364,31 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
     },
   );
 
-  const allWorkers = [mediaIngestWorker, mediaGenerateWorker, blobGcWorker];
+  const memoryExtractWorker = new Worker(
+    QUEUE_NAMES.memoryExtract,
+    async (job: Job) => {
+      const name = job.name as MemoryExtractJobName;
+      const validated = validateMemoryExtractPayload(name, job.data);
+      return processMemoryExtractJob(
+        {
+          db,
+          config,
+          modelGateway,
+          embedding,
+          memoryService,
+          logger: logger.child({ queue: QUEUE_NAMES.memoryExtract, bullJobId: job.id, jobName: name }),
+        },
+        validated,
+      );
+    },
+    {
+      connection: memoryExtractConn,
+      concurrency: 2,
+      lockDuration: 60_000,
+    },
+  );
+
+  const allWorkers = [mediaIngestWorker, mediaGenerateWorker, blobGcWorker, memoryExtractWorker];
   for (const worker of allWorkers) {
     worker.on('failed', (job, error) => {
       logger.error('Media worker job failed', {
@@ -368,7 +407,12 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
 
   // Register LIFO drain hooks: close BullMQ workers cleanly before quitting Redis connections.
   shutdown.register('bullmq-media-connections', async () => {
-    await Promise.allSettled([ingestConn.quit(), generateConn.quit(), gcConn.quit()]);
+    await Promise.allSettled([
+      ingestConn.quit(),
+      generateConn.quit(),
+      gcConn.quit(),
+      memoryExtractConn.quit(),
+    ]);
   });
   shutdown.register('bullmq-media-workers', async () => {
     await Promise.allSettled(allWorkers.map((worker) => worker.close()));
@@ -377,7 +421,12 @@ export async function startMediaWorker(deps: MediaWorkerDeps): Promise<Worker[]>
   logger.info('worker-media started', {
     workerId,
     concurrency,
-    queues: [QUEUE_NAMES.mediaIngest, QUEUE_NAMES.mediaGenerate, QUEUE_NAMES.blobGc],
+    queues: [
+      QUEUE_NAMES.mediaIngest,
+      QUEUE_NAMES.mediaGenerate,
+      QUEUE_NAMES.blobGc,
+      QUEUE_NAMES.memoryExtract,
+    ],
     blobGcGraceSeconds: config.BLOB_GC_GRACE_SECONDS,
   });
 

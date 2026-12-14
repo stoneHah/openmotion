@@ -14,6 +14,7 @@ import type {
   LocalAgentTurnRequest,
   WorkBuddySignInStatus,
 } from '../../../../shared/local-agent-chat';
+import type { RecalledMemorySummary } from '../../../../shared/memory';
 import { getDesktopHostBridge, hasHostCapability } from '../../utils/platformHost';
 
 const LEGACY_BASE = '/motion-api/local-agent';
@@ -32,6 +33,7 @@ interface ClientPreparedTurnResponse {
   };
   readonly timeoutMs: number;
   readonly attachments: DesktopLocalAgentAttachmentParam[];
+  readonly recalledMemories?: readonly RecalledMemorySummary[];
 }
 
 interface ClientCompleteTurnResponse {
@@ -259,6 +261,14 @@ async function streamDesktopLocalAgentTurn(
   }
 
   const prepared = (await prepareResponse.json()) as ClientPreparedTurnResponse;
+
+  if (prepared.recalledMemories && prepared.recalledMemories.length > 0) {
+    onEvent({
+      type: 'memory_recalled',
+      runId: prepared.runId,
+      memories: prepared.recalledMemories,
+    });
+  }
 
   let resolveOutcome!: (outcome: NonNullable<DesktopHostEventPayload['outcome']>) => void;
   const outcomePromise = new Promise<NonNullable<DesktopHostEventPayload['outcome']>>(resolve => {

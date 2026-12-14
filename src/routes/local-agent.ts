@@ -86,6 +86,15 @@ function parseAttachmentPaths(raw: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function parseUseMemory(raw: unknown): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw === 'boolean') return raw;
+  throw new CloudError('INVALID_ARGUMENT', 'useMemory must be a boolean.', {
+    status: 400,
+    applied: false,
+  });
+}
+
 export function createLocalAgentRoutes(deps: LocalAgentRouterDeps): Hono<{ Variables: ProductRouteVariables }> {
   const app = new Hono<{ Variables: ProductRouteVariables }>();
   const workBuddySignIn = deps.workBuddySignIn ?? new WorkBuddySignInService();
@@ -229,6 +238,7 @@ export function createLocalAgentRoutes(deps: LocalAgentRouterDeps): Hono<{ Varia
     const effort = typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim().slice(0, 32) : undefined;
     const editorContext = parseEditorContext(body.editorContext);
     const attachmentPaths = parseAttachmentPaths(body.attachmentPaths);
+    const useMemory = parseUseMemory(body.useMemory);
 
     c.header('Cache-Control', 'no-cache, no-transform');
     c.header('X-Accel-Buffering', 'no');
@@ -271,6 +281,7 @@ export function createLocalAgentRoutes(deps: LocalAgentRouterDeps): Hono<{ Varia
             ...(effort ? { effort } : {}),
             ...(editorContext ? { editorContext } : {}),
             ...(attachmentPaths ? { attachmentPaths } : {}),
+            ...(useMemory !== undefined ? { useMemory } : {}),
           },
           (event) => {
             enqueueWrite(() =>
@@ -391,6 +402,7 @@ export function createAgentBridgeRoutes(deps: LocalAgentRouterDeps): Hono<{ Vari
     const effort = typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim().slice(0, 32) : undefined;
     const editorContext = parseEditorContext(body.editorContext);
     const attachmentPaths = parseAttachmentPaths(body.attachmentPaths);
+    const useMemory = parseUseMemory(body.useMemory);
     const requestOrigin = c.req.header('origin') ?? undefined;
 
     const prepared = await deps.runner.prepareClientTurn(
@@ -404,6 +416,7 @@ export function createAgentBridgeRoutes(deps: LocalAgentRouterDeps): Hono<{ Vari
         ...(effort ? { effort } : {}),
         ...(editorContext ? { editorContext } : {}),
         ...(attachmentPaths ? { attachmentPaths } : {}),
+        ...(useMemory !== undefined ? { useMemory } : {}),
       },
       { requestOrigin },
     );
@@ -456,6 +469,7 @@ export function createAgentBridgeRoutes(deps: LocalAgentRouterDeps): Hono<{ Vari
       typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) && body.timeoutMs > 0
         ? body.timeoutMs
         : undefined;
+    const useMemory = parseUseMemory(body.useMemory);
 
     const result = await deps.runner.completeClientTurn(auth, projectId, {
       runId,
@@ -465,6 +479,7 @@ export function createAgentBridgeRoutes(deps: LocalAgentRouterDeps): Hono<{ Vari
       ...(cliSessionId ? { cliSessionId } : {}),
       ...(mcpToken ? { mcpToken } : {}),
       ...(timeoutMs ? { timeoutMs } : {}),
+      ...(useMemory !== undefined ? { useMemory } : {}),
     });
 
     c.header('Cache-Control', 'no-store');

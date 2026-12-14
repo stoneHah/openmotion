@@ -69,6 +69,32 @@ const SAMPLE_PENDING: MemoryRecord = {
   linkedAssets: [],
   pinned: false,
   status: 'pending',
+  source: 'auto_extract',
+  confidence: 0.92,
+  createdByName: 'Bob Editor',
+  proposalMeta: {
+    sourceProjectId: '44444444-4444-4444-8444-444444444441',
+    sourceProjectTitle: 'Spring Launch Film',
+    reason: 'Extracted updated company brand slogan from conversation.',
+    replacesMemory: {
+      id: '11111111-1111-4111-8111-111111111109',
+      title: '2025 Brand Slogan',
+      content: 'Always end launch films with "Design in motion".',
+      category: 'brand',
+      tags: ['brand'],
+    },
+  },
+};
+
+const SAMPLE_SUPERSEDED: MemoryRecord = {
+  ...SAMPLE_PERSONAL,
+  id: '11111111-1111-4111-8111-111111111103',
+  title: 'Slow 3s pacing (legacy)',
+  content: 'Keep product demo shots around 3 seconds.',
+  pinned: false,
+  status: 'superseded',
+  supersededById: SAMPLE_PERSONAL.id,
+  supersededByTitle: SAMPLE_PERSONAL.title,
 };
 
 function makeJsonResponse(payload: unknown, status = 200): Response {
@@ -157,7 +183,24 @@ function stubAccountAndMemoryFetch(options: {
         if (idx >= 0) {
           records[idx] = {
             ...records[idx],
+            ...(body.title ? { title: body.title } : {}),
+            ...(body.content ? { content: body.content } : {}),
             status: body.decision === 'approve' ? 'active' : 'rejected',
+          };
+          return makeJsonResponse({ memory: records[idx] });
+        }
+        return makeJsonResponse({ error: 'Not found' }, 404);
+      }
+
+      const restoreMatch = pathname.match(/^\/motion-api\/memories\/([^/]+)\/restore$/);
+      if (method === 'POST' && restoreMatch) {
+        const id = decodeURIComponent(restoreMatch[1]);
+        const idx = records.findIndex((r) => r.id === id);
+        if (idx >= 0) {
+          records[idx] = {
+            ...records[idx],
+            status: 'active',
+            supersededById: null,
           };
           return makeJsonResponse({ memory: records[idx] });
         }
@@ -357,5 +400,101 @@ describe('MemorySettings', () => {
     const memoryNav = navButtons.find((btn) => btn.textContent?.includes('Memory'));
     expect(memoryNav).toBeTruthy();
     expect(memoryNav?.querySelector('[data-nav-badge]')?.textContent).toBe('1');
+  });
+
+  it('displays pending proposal source, replacement diff, edit-and-approve flow, and one-click superseded history restore', async () => {
+    const { calls } = stubAccountAndMemoryFetch({
+      role: 'owner',
+      initialMemories: [SAMPLE_PERSONAL, SAMPLE_SUPERSEDED, SAMPLE_PENDING],
+    });
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <MemorySettings />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Expand "History & replaced" in Personal tab and restore the superseded memory.
+    const historySection = container.querySelector('[data-memory-history="true"]');
+    expect(historySection).not.toBeNull();
+    const historyToggle = historySection?.querySelector<HTMLButtonElement>('button');
+    expect(historyToggle?.textContent).toContain('History & replaced (1)');
+    await act(async () => historyToggle!.click());
+    await flush();
+
+    expect(container.textContent).toContain('Slow 3s pacing (legacy)');
+    expect(container.textContent).toContain('Replaced by Fast 1.5s pacing');
+    const restoreBtn = Array.from(historySection!.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Restore',
+    );
+    expect(restoreBtn).toBeTruthy();
+    await act(async () => restoreBtn!.click());
+    await flush();
+    expect(
+      calls.some(
+        (c) => c.method === 'POST' && c.url.includes(`${SAMPLE_SUPERSEDED.id}/restore`),
+      ),
+    ).toBe(true);
+
+    // Switch to Pending review tab and verify source metadata + replacement diff comparison.
+    const pendingTab = Array.from(container.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('Pending review'),
+    ) as HTMLElement;
+    await act(async () => pendingTab.click());
+    await flush();
+
+    expect(container.querySelector('[data-proposal-source="true"]')?.textContent).toContain('Bob Editor');
+    expect(container.querySelector('[data-proposal-source="true"]')?.textContent).toContain(
+      'Spring Launch Film',
+    );
+    expect(container.textContent).toContain('Auto-extracted');
+    expect(container.textContent).toContain('Confidence 92%');
+
+    const diffBlock = container.querySelector('[data-proposal-diff="true"]');
+    expect(diffBlock).not.toBeNull();
+    expect(diffBlock?.textContent).toContain('2025 Brand Slogan');
+    expect(diffBlock?.textContent).toContain('Design in motion');
+    expect(diffBlock?.textContent).toContain('New 2026 Brand Slogan');
+    expect(diffBlock?.textContent).toContain('Move at light speed');
+
+    // Open Edit & approve modal and submit edited approval.
+    const editApproveBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Edit & approve',
+    );
+    expect(editApproveBtn).toBeTruthy();
+    await act(async () => editApproveBtn!.click());
+    await flush();
+
+    const titleInput = document.body.querySelector<HTMLInputElement>('input[type="text"]');
+    expect(titleInput).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      setter?.call(titleInput!, 'Final 2026 Brand Slogan');
+      titleInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const approveSaveBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Approve & save',
+    );
+    expect(approveSaveBtn).toBeTruthy();
+    await act(async () => approveSaveBtn!.click());
+    await flush();
+
+    expect(
+      calls.some(
+        (c) =>
+          c.method === 'POST' &&
+          c.url.includes(`${SAMPLE_PENDING.id}/review`) &&
+          (c.body as { decision?: string; title?: string })?.decision === 'approve' &&
+          (c.body as { decision?: string; title?: string })?.title === 'Final 2026 Brand Slogan',
+      ),
+    ).toBe(true);
   });
 });

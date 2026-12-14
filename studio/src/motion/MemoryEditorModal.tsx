@@ -23,7 +23,7 @@ import { SettingsDialog, Toggle } from './settingsPrimitives';
 export type MemoryEditorMode = 'create' | 'edit' | 'approve';
 
 export interface MemoryEditorSubmitValues {
-  readonly scope: Extract<MemoryScope, 'user' | 'workspace'>;
+  readonly scope: MemoryScope;
   readonly category: MemoryCategory;
   readonly title: string;
   readonly content: string;
@@ -66,14 +66,16 @@ export function MemoryEditorModal({
   mode,
   initialScope,
   initialMemory,
+  allowProjectScope = false,
   canWriteWorkspaceDirect,
   busy = false,
   onClose,
   onSubmit,
 }: {
   mode: MemoryEditorMode;
-  initialScope: Extract<MemoryScope, 'user' | 'workspace'>;
+  initialScope: MemoryScope;
   initialMemory?: MemoryRecord | null;
+  allowProjectScope?: boolean;
   canWriteWorkspaceDirect: boolean;
   busy?: boolean;
   onClose: () => void;
@@ -84,11 +86,16 @@ export function MemoryEditorModal({
   const contentId = useId();
   const tagsId = useId();
 
-  const [scope, setScope] = useState<Extract<MemoryScope, 'user' | 'workspace'>>(
-    initialMemory?.scope === 'workspace' ? 'workspace' : initialScope,
+  const [scope, setScope] = useState<MemoryScope>(
+    initialMemory?.scope ?? initialScope,
   );
   const [category, setCategory] = useState<MemoryCategory>(
-    initialMemory?.category ?? (initialScope === 'workspace' ? 'brand' : 'preference'),
+    initialMemory?.category ??
+      (initialScope === 'project'
+        ? 'project_decision'
+        : initialScope === 'workspace'
+          ? 'brand'
+          : 'preference'),
   );
   const [title, setTitle] = useState(initialMemory?.title ?? '');
   const [content, setContent] = useState(initialMemory?.content ?? '');
@@ -202,15 +209,23 @@ export function MemoryEditorModal({
                   label={t('Memory scope')}
                   value={scope}
                   onCommit={(value) => {
-                    const nextScope = value === 'workspace' ? 'workspace' : 'user';
+                    const nextScope: MemoryScope =
+                      value === 'project' && allowProjectScope
+                        ? 'project'
+                        : value === 'workspace'
+                          ? 'workspace'
+                          : 'user';
                     setScope(nextScope);
-                    if (nextScope === 'workspace' && category === 'preference') {
+                    if (nextScope === 'project') {
+                      setCategory('project_decision');
+                    } else if (nextScope === 'workspace' && (category === 'preference' || category === 'project_decision')) {
                       setCategory('brand');
-                    } else if (nextScope === 'user' && category === 'brand') {
+                    } else if (nextScope === 'user' && (category === 'brand' || category === 'project_decision')) {
                       setCategory('preference');
                     }
                   }}
                   options={[
+                    ...(allowProjectScope ? [{ value: 'project', label: t('This project') }] : []),
                     { value: 'user', label: t('Personal preferences') },
                     { value: 'workspace', label: t('Workspace shared') },
                   ]}

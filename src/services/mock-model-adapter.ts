@@ -10,6 +10,8 @@ import {
   normalizeGatewayErrorMessage,
   type GatewayBillingSummary,
   type GatewayCallContext,
+  type GatewayCompleteJsonInput,
+  type GatewayCompleteJsonResult,
   type GatewaySubmitInput,
   type GatewayTaskOutput,
   type GatewayTaskPollResult,
@@ -296,6 +298,10 @@ export interface MockModelGatewayOptions {
   delayMs?: number;
   pollCountBeforeSuccess?: number;
   failCode?: string;
+  completeJsonHandler?: (
+    ctx: GatewayCallContext,
+    input: GatewayCompleteJsonInput,
+  ) => Promise<GatewayCompleteJsonResult<Record<string, unknown>>> | GatewayCompleteJsonResult<Record<string, unknown>>;
 }
 
 interface MockTaskState {
@@ -397,6 +403,7 @@ export class MockModelGateway implements PlatformModelGateway {
   private readonly delayMs: number;
   private readonly pollCountBeforeSuccess: number;
   private readonly defaultFailCode?: string;
+  private readonly completeJsonHandler?: MockModelGatewayOptions['completeJsonHandler'];
   private readonly catalog: Model[];
   private readonly tasks = new Map<string, MockTaskState>();
   private readonly idempotencyTasks = new Map<string, string>();
@@ -406,6 +413,7 @@ export class MockModelGateway implements PlatformModelGateway {
     this.delayMs = options.delayMs ?? 0;
     this.pollCountBeforeSuccess = options.pollCountBeforeSuccess ?? 0;
     this.defaultFailCode = options.failCode;
+    this.completeJsonHandler = options.completeJsonHandler;
     this.catalog = buildMockCatalog();
   }
 
@@ -603,5 +611,100 @@ export class MockModelGateway implements PlatformModelGateway {
         text: 'Mock transcript segment',
       },
     ];
+  }
+
+  async completeJson<T = Record<string, unknown>>(
+    ctx: GatewayCallContext,
+    input: GatewayCompleteJsonInput,
+  ): Promise<GatewayCompleteJsonResult<T>> {
+    if (this.delayMs > 0) await delay(this.delayMs, undefined, { signal: ctx.signal });
+    if (this.completeJsonHandler) {
+      const custom = await this.completeJsonHandler(ctx, input);
+      return custom as GatewayCompleteJsonResult<T>;
+    }
+
+    const model = input.modelId?.trim() || 'mock-memory-llm-1';
+    const userPrompt = input.userPrompt;
+    const operations: Array<Record<string, unknown>> = [];
+
+    // Extract existing memory references formatted as `[id=<uuid> scope=<scope> category=<cat>] <title>: <content>`
+    const existingRefs: Array<{ id: string; scope: string; title: string; content: string }> = [];
+    const refRegex = /\[id=([0-9a-f-]{36})\s+scope=(workspace|user|project)\s+category=([a-z_]+)\]\s+([^:\n]+):\s*([^\n]+)/gi;
+    let refMatch: RegExpExecArray | null;
+    while ((refMatch = refRegex.exec(userPrompt)) !== null) {
+      existingRefs.push({
+        id: refMatch[1],
+        scope: refMatch[2],
+        title: refMatch[4].trim(),
+        content: refMatch[5].trim(),
+      });
+    }
+
+    // Focus on conversation lines prefixed with `USER:` for deterministic extraction.
+    const userLines = userPrompt
+      .split('\n')
+      .filter((line) => /^\s*USER:/i.test(line))
+      .map((line) => line.replace(/^\s*USER:\s*/i, '').trim())
+      .filter(Boolean);
+    const latestUser = userLines[userLines.length - 1] ?? userPrompt.trim();
+
+    const isUpdateIntent = /(?:改成|改为|换成|改为使用|替换|更新为|switch to|instead of|change .* to|replace)/i.test(
+      latestUser,
+    );
+
+    if (/(?:品牌|slogan|标语|公司规范|团队规范|brand\s+guideline|brand\s+slogan|workspace\s+rule)/i.test(latestUser)) {
+      const existingWs = isUpdateIntent
+        ? existingRefs.find((ref) => ref.scope === 'workspace')
+        : undefined;
+      operations.push({
+        op: existingWs ? 'supersede' : 'add',
+        scope: 'workspace',
+        category: 'brand',
+        title: latestUser.slice(0, 64),
+        content: latestUser,
+        tags: ['brand'],
+        importance: 4,
+        confidence: 0.9,
+        ...(existingWs ? { targetMemoryId: existingWs.id } : {}),
+        reason: 'Extracted shared workspace brand guideline from conversation.',
+      });
+    } else if (/(?:本项目|这条片子|当前项目|开场镜头|脚本决定|this project|opening shot|project decision)/i.test(latestUser)) {
+      const existingProj = isUpdateIntent
+        ? existingRefs.find((ref) => ref.scope === 'project')
+        : undefined;
+      operations.push({
+        op: existingProj ? 'supersede' : 'add',
+        scope: 'project',
+        category: 'project_decision',
+        title: latestUser.slice(0, 64),
+        content: latestUser,
+        tags: ['project'],
+        importance: 4,
+        confidence: 0.88,
+        ...(existingProj ? { targetMemoryId: existingProj.id } : {}),
+        reason: 'Extracted project creative decision from conversation.',
+      });
+    } else if (/(?:以后|偏好|习惯|不要|避免|节奏|字幕|always|prefer|avoid|never use|pacing|caption)/i.test(latestUser)) {
+      const existingUser = isUpdateIntent
+        ? existingRefs.find((ref) => ref.scope === 'user')
+        : undefined;
+      operations.push({
+        op: existingUser ? 'supersede' : 'add',
+        scope: 'user',
+        category: /(?:不要|避免|avoid|never)/i.test(latestUser) ? 'pitfall' : 'preference',
+        title: latestUser.slice(0, 64),
+        content: latestUser,
+        tags: ['preference'],
+        importance: 4,
+        confidence: 0.86,
+        ...(existingUser ? { targetMemoryId: existingUser.id } : {}),
+        reason: 'Extracted durable user editing preference from conversation.',
+      });
+    }
+
+    return {
+      data: { operations } as T,
+      model,
+    };
   }
 }
